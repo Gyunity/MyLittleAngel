@@ -1,23 +1,27 @@
 # 사진 → Meshy 3D → 리깅 → GLB → 앱 로딩 자동화 계획
 
-> 한 줄 요약: 사진 1~3장을 넣으면 Meshy API v2로 생성·리메시·리깅을 거쳐 GLB를 받아 앱에서 바로 불러오는 흐름을 1주 안에 만든다. 첫날 V자 접힘을 먼저 검증하고, 결과에 따라 Meshy 리깅 또는 Blender 이식으로 나뉜다.
+> 한 줄 요약: 사진 1~3장을 넣으면 Meshy API v2로 생성·리메시·리깅을 거쳐 GLB를 받아 앱에서 바로 불러오는 흐름을 만든다. 처음 이틀은 SampleDog가 아닌 체형이 다른 강아지 3마리로, 원본 사진 바로 생성과 리깅용 이미지를 거친 생성을 비교하고, Meshy 리깅과 Blender 이식도 둘 다 시험해 기본 방식을 정한다.
 
 ## 1주차 일차별 목표
 
 | 일차 | 목표 | 완료 기준 |
 |---|---|---|
-| 1일차 | 검증 (앱 코드 없이 v2 체인 1회) | V자 접힘 여부, 실제 뼈 이름, height_meters 의미, 분기 결정을 Docs/에 기록 |
-| 2일차 | Meshy 호출 기반 | MeshyDebugWindow에서 잔액·생성·조회 호출 성공 |
-| 3일차 | 파이프라인 | 에디터에서 사진 1장 → persistentDataPath/dogs/{id}/model.glb 생성 |
-| 4일차 | 앱 코드에 연결 | 다시 불러온 모델에서 그림자·배치·어깨 높이(줄자 50cm) 유지 |
-| 5일차 | 생성 화면 + 실기기 E2E | 실기기에서 사진 1장·3장 각각 처음부터 끝까지 성공, 시간·크레딧·닮은 정도 기록 |
+| 1일차 | 새 강아지 3마리 × 생성 경로 2가지 + Meshy 리깅 시험 | 리메시 GLB 6개 확보, R1·R2 닮은 정도 비교, Meshy 리깅 V자 접힘 여부, 실제 뼈 이름, height_meters 의미 기록 |
+| 2일차 | Blender 이식 스크립트 시험 + 생성 경로·리깅 방식 결정 | 같은 6개 모델에 헤드리스 이식 실행, 비교표와 결정을 Docs/rig-decision.md에 기록 |
+| 3일차 | Meshy 호출 기반 | MeshyDebugWindow에서 잔액·생성·조회 호출 성공 |
+| 4일차 | 파이프라인 | 에디터에서 사진 1장 → persistentDataPath/dogs/{id}/model.glb 생성 |
+| 5일차 | 앱 코드에 연결 | 다시 불러온 모델에서 그림자·배치·어깨 높이(줄자 50cm) 유지 |
+| 6일차 | 생성 화면 + 실기기 E2E | 실기기에서 사진 1장·3장 각각 처음부터 끝까지 성공, 시간·크레딧·닮은 정도 기록 |
+
+> 검증이 이틀로 늘어 6일차는 2주차 첫날로 넘어갈 수 있음.
 
 ---
 
 ## 0. 배경
 
 - 기획서 10번 1주차 목표: "사진(1~3장) → 생성 → 뼈대 → 앱 다운로드" 자동화. 지금은 Node.js 스크립트(저장소 밖)와 Blender 수작업으로 하고 있음.
-- README 결정: Meshy 리깅 API(quadruped)는 걸을 때 몸이 V자로 접혀서 Blender 뼈대 이식을 택했음. 이번에는 Meshy 리깅 API로 끝까지 연결하고, Blender 이식 서버로 바꿀 수 있는 구조로 감 (사용자 결정).
+- README 결정: Meshy 리깅 API(quadruped)는 걸을 때 몸이 V자로 접혀서 Blender 뼈대 이식을 택했음. 이번에는 두 방식을 처음부터 같은 조건으로 비교하고, 결과로 기본 방식을 정함. 어느 쪽이든 바꿔 끼울 수 있게 IRigStep으로 분리함 (사용자 결정).
+- 테스트는 SampleDog가 아닌 새 강아지 사진으로 처음부터 진행함. SampleDog는 이미 Blender 이식에 맞춰진 기준 모델이라, 실제 유저 사진에서 두 방식이 어떻게 동작하는지 알 수 없기 때문.
 - API 키 입력 화면은 만들지 않음. 개발 단계에서는 로컬 파일에서 읽고, 출시 단계에서는 서버 경유로 바꾸는 것을 추후 작업으로 둠.
 - 기준 문서: Meshy API v2 (https://api.meshy.ai/openapi/v2/). v1은 2027-01-15부터 신기능이 없고 2027-03-15에 종료됨. 이 계획이 끝나기 전에 v1이 꺼지므로 처음부터 v2로 작성.
 - 이번 단계는 계획만 세우고 코드는 작성하지 않음.
@@ -28,6 +32,7 @@
 
 | 용도 | 호출 | 핵심 요청값 | 결과 위치 |
 |---|---|---|---|
+| 리깅용 이미지 만들기 | POST /openapi/v1/image-to-image (v2 문서에도 v1 경로로 표기됨, 확인 필요) | prompt(필수), image_urls(참고 사진 1~5장, data URI 가능), ai_model(nano-banana 계열 또는 GPT Image 계열, 필수), generate_multi_view:true(보통 3방향), remove_background(선택) | image_urls (멀티뷰면 방향마다 1장). multi-image-to-3d에 input_task_id로 바로 연결 가능 |
 | 사진 1장 | POST /openapi/v2/image-to-3d | image_url(data URI 가능, 20MB 이하), ai_model:"latest"(7.5), should_texture:true, texture_model:"meshy-7"(v2에서 필수), enable_pbr:true, texture_resolution:"2k", pose_mode는 보내지 않음(확인 필요), target_formats:["glb"] | output.model_urls.glb |
 | 사진 2~3장 | POST /openapi/v2/multi-image-to-3d | image_urls(1~4장, 첫 장은 정면), 나머지는 위와 같음 (texture_model은 meshy-7 또는 n1만 가능) | 같음 |
 | 리메시 | POST /openapi/v2/remesh | input_task_id(생성 작업), topology:"quad", target_polycount:15000 (README에서 가장 좋았던 값) | output.model_urls.glb |
@@ -46,11 +51,42 @@
 
 ## 2. 단계별 작업 순서 (하루 단위)
 
-### 1일차: 검증 먼저 (앱 생성 흐름 코드 없이 진행)
+### 테스트 강아지 3마리
 
-SampleDog 표준 자세 멀티뷰 사진(정면·측면·후면)으로 기존 Node.js 스크립트나 curl을 써서 v2 체인을 한 번 돌림. 예상 41크레딧.
+SampleDog 대신 체형이 다른 새 강아지 사진을 씀. 사진은 무료 사용 가능한 이미지나 지인 강아지 사진을 쓰고, 출처를 Docs/rig-decision.md에 적음.
 
-1. multi-image-to-3d → remesh(quad 15k) 순서로 실행.
+| 구분 | 예시 견종 | 확인하려는 것 |
+|---|---|---|
+| A. 짧은 다리, 긴 몸 | 닥스훈트, 웰시코기 | SampleDog 뼈대 비율과 가장 다름. 이식 시 다리 길이가 맞는지 |
+| B. 긴 다리, 마른 몸 | 그레이하운드, 보더콜리 | 다리가 길 때 이식·리깅 모두 관절 위치가 맞는지 |
+| C. 작고 털이 많은 몸 | 포메라니안, 말티즈 | 털에 다리가 가려질 때 limbs_not_separated가 나오는지 |
+
+- 강아지마다 사진 3장을 준비함: ① 얼굴 가까이 ② 서 있는 몸 전체 ③ 전체적인 모습.
+
+### 생성 경로 2가지 (1일차에 비교)
+
+| 경로 | 흐름 | 확인하려는 것 |
+|---|---|---|
+| R1. 원본 바로 생성 | 사진 ②(서 있는 전신) 1장 → image-to-3d | 기준선. 유저 사진을 그대로 쓸 때의 품질 |
+| R2. 리깅용 이미지 거쳐 생성 | 사진 3장 → Meshy image-to-image(멀티뷰) → 유저 확인 → multi-image-to-3d(input_task_id로 연결) | 정면·측면·후면의 서 있는 자세 이미지가 리깅 품질과 닮은 정도를 올리는지 |
+
+- R2 프롬프트 (영어가 결과가 더 안정적):
+
+```
+Using the reference photos of this specific dog, create the same dog standing on all four legs in a neutral pose.
+Keep the exact coat color, markings, ear shape, face, and body proportions. Do not make the markings symmetric.
+Legs straight and clearly separated, tail visible, head facing forward, mouth closed.
+Plain white background, even lighting, no collar or accessories.
+```
+
+- 대칭은 자세만 해당함. 실제 강아지의 비대칭 무늬·반점은 그대로 유지해야 닮아 보임.
+- 무료 AI 비교 (크레딧 없음): 같은 사진 3장과 프롬프트로 Gemini 앱(무료)에서도 이미지를 만들어 R2 이미지와 2D로만 비교함. 눈에 띄게 낫거나 같으면 2주차 이후 이미지 단계를 다른 AI로 바꾸는 것을 검토함 (6-5 참고).
+
+### 1일차: 3마리 × 2경로 생성 + Meshy 리깅 시험 (앱 생성 흐름 코드 없이 진행)
+
+기존 Node.js 스크립트나 curl로 v2 체인을 3마리에 각각, 경로 R1과 R2로 돌림. 예상 약 250크레딧 (41 × 6 + 이미지 단계 비용).
+
+1. R1: image-to-3d → remesh(quad 15k). R2: image-to-image(generate_multi_view:true) → 결과 이미지 확인 → multi-image-to-3d → remesh(quad 15k). 리메시 GLB 6개는 2일차 Blender 이식에도 그대로 씀.
 2. +Z 방향 확인: 리메시 GLB를 Blender에서 열어 얼굴이 +Z(glTF 정면)를 보는지 확인. rigging check의 reasons에 facing_away가 있는지도 확인.
 3. rigging check(1크레딧): riggable이 true이고 animation_type이 quadruped로 나오는지 확인.
 4. rigging quadruped(5크레딧): height_meters=0.5로 보낸 뒤 결과 모델에서 0.5m가 어디를 가리키는지 확인 (전체 높이인지, 머리·귀를 포함하는지).
@@ -58,38 +94,60 @@ SampleDog 표준 자세 멀티뷰 사진(정면·측면·후면)으로 기존 No
    - (a) Meshy walking_glb_url의 걷기 클립 그대로: Blender 또는 Meshy 뷰어에서 확인.
    - (b) 앱의 기존 걷기 흐름: walking GLB를 StreamingAssets에 넣고 GlbRuntimeLoader.fileName을 바꾼 뒤 실기기 ARTest에서 확인. 확인할 것은 TapToPlace 이동, 속도 동기화, 도착 감속, 코드로 만든 idle.
    - 참고: SampleDog의 걷기 클립은 뼈 이름이 달라 Meshy 리그에 바로 적용할 수 없음. (b)는 Meshy 클립으로 앱의 이동 로직을 확인하는 것임.
-6. 뼈 이름 추출: 디버그용 BoneDumpLogger(새로 만듦, 계층과 SkinnedMeshRenderer.bones를 로그로 출력)로 실제 뼈 이름을 뽑음. 결과는 Docs/meshy-rig-bones.md에 기록.
-7. 결과와 분기 결정을 Docs/에 남김. 분기는 아래 [분기] 참고.
+6. 뼈 이름 추출: 디버그용 BoneDumpLogger(새로 만듦, 계층과 SkinnedMeshRenderer.bones를 로그로 출력)로 실제 뼈 이름을 뽑음. 결과는 Docs/meshy-rig-bones.md에 기록. 3마리의 뼈 이름이 같은지도 확인.
+7. 1~6의 결과를 3마리 × 2경로별로 Docs/rig-decision.md에 기록. R1과 R2의 닮은 정도(원본 사진과 나란히 놓고 비교), rigging check 통과 여부, 생성 시간, 크레딧도 함께 적음.
 
-### 2일차: Meshy 호출 기반
+### 2일차: Blender 이식 스크립트 시험 + 리깅 방식 결정
+
+1. Tools/rig-transfer/transfer.py(Blender 헤드리스)를 작성. 내용은 Docs/rig-transfer-automation.md를 따름: gltf import, 정점 2~98% 범위 상자로 맞추기와 ICP, parent_set(ARMATURE_NAME), data_transfer, normalize, GLB export.
+2. 1일차의 리메시 GLB 6개에 PC에서 blender -b -P transfer.py in.glb out.glb로 실행. 크레딧은 들지 않음.
+3. 결과 GLB를 앱에 넣어 실기기 ARTest에서 SampleDog 걷기 클립으로 확인 (V자 접힘, 다리 길이, 발이 바닥에 닿는지, 어깨 높이 측정).
+4. 비교표를 Docs/rig-decision.md에 작성.
+
+| 항목 | Meshy 리깅 | Blender 이식 |
+|---|---|---|
+| 걷기 품질 (A/B/C × R1/R2 각각) | | |
+| 체형 적응 (다리 길이, 관절 위치) | | |
+| 기존 코드 수정량 (뼈 매핑 필요 여부) | | |
+| 1마리 비용 | 41크레딧 | 35크레딧 |
+| 출시 시 서버 필요 여부 | 키 보관용만 | Blender 실행까지 |
+
+5. 결정 기준:
+   - Blender 이식이 3마리 모두 자연스럽게 걸으면 Blender를 기본으로 함 (UseMeshyRig=false).
+   - Blender 이식이 A나 B에서 깨지고 Meshy 리깅에 접힘이 없으면 Meshy를 기본으로 함.
+   - 둘 다 문제가 있으면 덜 깨진 쪽으로 진행하고 문제를 2주차 과제로 남김.
+6. 생성 경로 결정:
+   - R2가 리깅 결과나 닮은 정도에서 R1보다 나으면 R2를 기본으로 함.
+   - 차이가 없으면 단계와 비용이 적은 R1을 기본으로 하고, R2는 rigging check 실패 시 다시 시도하는 경로로 둠.
+
+### 3일차: Meshy 호출 기반
 
 - IMeshyKeyProvider와 DevKeyProvider, IMeshyClient와 MeshyDirectClient(v2), DTO, 오류 분류.
 - 에디터 메뉴 MeshyDebugWindow에서 각 호출(잔액, 생성, 조회)을 하나씩 실행해 응답을 확인.
 
-### 3일차: 파이프라인
+### 4일차: 파이프라인
 
-- DogCreationPipeline 상태 머신을 만듦. 순서는 사진 전처리 → 생성 → 리메시 → 리깅 확인 → 리깅 → 다운로드.
+- DogCreationPipeline 상태 머신을 만듦. 순서는 사진 전처리 → (R2면 리깅용 이미지 생성 → 유저 확인) → 생성 → 리메시 → 리깅 확인 → 리깅 → 다운로드. (Blender 기본이면 리메시 → 다운로드 → PC 이식)
 - 폴링, 재시도, 작업 상태 저장과 재개, GlbDownloader.
 - 에디터에서 사진 1장으로 처음부터 끝까지 실행해 persistentDataPath/dogs/{id}/model.glb가 생기는지 확인.
 
-### 4일차: 앱 코드에 연결
+### 5일차: 앱 코드에 연결
 
 - GlbRuntimeLoader가 런타임에 다른 경로의 GLB를 다시 불러올 수 있게 바꿈.
-- DogBoneMap 레이어를 추가해 하드코딩된 뼈 이름을 대체.
+- DogBoneMap 레이어를 추가해 하드코딩된 뼈 이름을 대체. (Blender 기본이면 SampleDog 프로필만 써도 되므로 최소한으로)
 - 어깨 높이를 height_meters와 SetShoulderHeightCm 둘 다에 연결.
 - 그림자와 배치가 모델을 새로 불러온 뒤 다시 초기화되는지 확인.
 
-### 5일차: 생성 화면과 실기기 E2E
+### 6일차: 생성 화면과 실기기 E2E
 
 - 사진 선택(1~3장, 안내 문구), 어깨 높이 입력, 생성 중 화면(진행률), 오류 화면.
 - 실기기에서 1장과 3장으로 각각 생성해 닮은 정도와 비용을 비교 (기획서 6번 검증 항목).
 
-### [분기] 1일차에 V자 접힘이 남아 있을 때
+### [분기] 2일차에 Blender 이식을 기본으로 정했을 때
 
-- 넘어가는 시점: 1일차가 끝날 때 결정. (a)나 (b) 중 하나라도 접힘이 보이면 Blender 이식으로 전환.
-- 전환 후 파이프라인: 생성 → 리메시 → 다운로드에서 멈춤. rigging check와 rigging 단계는 끄고(PipelineOptions.UseMeshyRig=false) 비용은 35크레딧.
-- 2~3일차 작업은 그대로 진행.
-- 4일차 대체: Tools/rig-transfer/transfer.py(Blender 헤드리스)를 작성. 내용은 Docs/rig-transfer-automation.md를 따름: gltf import, 정점 2~98% 범위 상자로 맞추기와 ICP, parent_set(ARMATURE_NAME), data_transfer, normalize, GLB export. 처음에는 PC에서 blender -b -P transfer.py in.glb out.glb로 실행하고 adb push로 앱에 넣음.
+- 파이프라인: 생성 → 리메시 → 다운로드에서 멈춤. rigging check와 rigging 단계는 끄고(PipelineOptions.UseMeshyRig=false) 비용은 35크레딧.
+- 3~4일차 작업은 그대로 진행.
+- 이식은 처음에는 PC에서 blender -b -P transfer.py in.glb out.glb로 실행하고 adb push로 앱에 넣음.
 - 서버로 옮기는 작업 (2주차 이후): Blender를 돌릴 작업 서버(Docker + Blender)를 둠. 리메시 GLB를 받아 이식한 GLB를 돌려주는 엔드포인트를 만들고, IRigStep 인터페이스의 ServerRigTransferStep 구현을 추가함. 이 서버가 출시용 Meshy 프록시와 같은 서버가 됨.
 - 뼈 이름은 SampleDog 그대로이므로 DogBoneMap은 SampleDog 프로필을 쓰고, 걷기 클립도 SampleDog 것을 씀.
 
@@ -148,6 +206,8 @@ SampleDog 표준 자세 멀티뷰 사진(정면·측면·후면)으로 기존 No
 
 - 8K 텍스처를 쓰면 +5, geometry_resolution 2k를 쓰면 +5.
 - 실패한 작업은 환불됨. 리깅 확인에서 막힌 경우에는 36에서 멈춤.
+- 리깅용 이미지 단계(R2): 모델마다 가격이 달라 가격표 확인 필요. 3D 생성 전에 유저가 이미지를 확인하므로, 마음에 들지 않으면 3D 생성 30크레딧을 쓰기 전에 멈출 수 있음.
+- 1~2일차 테스트 비용: 3마리 × 2경로 × 41 = 246크레딧 + 이미지 단계 비용. Blender 이식 시험과 Gemini 앱 비교는 크레딧이 들지 않음.
 - API 키는 Pro 플랜 이상에서만 만들 수 있음.
 
 ---
@@ -207,15 +267,23 @@ SampleDog 표준 자세 멀티뷰 사진(정면·측면·후면)으로 기존 No
 - 서버 프록시를 만들고 MeshyProxyClient : IMeshyClient를 구현함. 앱은 로그인 토큰만 보내고, 서버가 Meshy 키를 보관하며 사용자별 크레딧과 과금을 관리함.
 - 서버가 생기면 웹훅을 받아 폴링을 대체할 수 있음.
 - Blender 이식 서버와 같은 서버로 통합.
+- 리깅용 이미지 단계를 다른 AI(예: Gemini API)로 바꾸는 것 검토. 1일차 2D 비교에서 품질이 같거나 나을 때만. 고려할 점:
+  - 최신 이미지 모델은 무료 API 구간이 없거나 줄어드는 추세라 실제 비용 차이가 크지 않을 수 있음.
+  - 무료 구간은 입력 데이터가 서비스 개선에 쓰일 수 있음. 유저의 반려견 사진이 들어가므로 개인정보 측면에서 확인 필요.
+  - 바꾸면 multi-image-to-3d에 input_task_id로 바로 잇지 못하고 이미지를 다시 올려야 하며, 키와 오류 처리가 하나 더 늘어남.
+  - 바꿀 수 있게 이미지 단계를 IImagePrepStep 인터페이스로 분리해 둠.
 
 ---
 
 ## 7. 아직 확인이 필요한 것
 
-1. 1일차에 확인할 것:
+1. 1~2일차에 확인할 것:
    - V자 접힘 여부 (Meshy 클립, 앱 흐름)
-   - Meshy quadruped 리그의 실제 뼈 이름 (문서에 없음)
+   - Meshy quadruped 리그의 실제 뼈 이름 (문서에 없음), 견종마다 같은지
    - 걷기 클립 이름 (Walking?)
+   - Blender 이식이 SampleDog와 체형이 다른 견종(짧은 다리, 긴 다리, 털 많은 몸)에서도 맞는지
+   - 리깅용 이미지(R2)가 원본 강아지의 무늬·얼굴을 유지하는지, 리깅 결과를 실제로 개선하는지
+   - image-to-image의 v2 경로와 모델별 크레딧, 어떤 ai_model이 강아지에 가장 잘 맞는지
 2. 어깨 높이 → height_meters 변환:
    - quadruped에서 height_meters가 전체 높이인지, 머리·귀를 포함하는지
    - k값
@@ -233,10 +301,11 @@ SampleDog 표준 자세 멀티뷰 사진(정면·측면·후면)으로 기존 No
 
 ## 8. 검증 방법
 
-- 1일차: 크레딧 사용 로그, Blender 확인 스크린샷, 실기기 걷기 영상, 뼈 이름 문서.
-- 2~3일차: MeshyDebugWindow로 오류 상황을 하나씩 확인.
+- 1일차: 크레딧 사용 로그, Blender 확인 스크린샷, 3마리 × 2경로별 실기기 걷기 영상, 원본 사진과 R1·R2·Gemini 이미지를 나란히 놓은 비교 이미지, 뼈 이름 문서.
+- 2일차: 3마리별 Blender 이식 결과 걷기 영상, 두 방식 비교표와 결정(Docs/rig-decision.md).
+- 3~4일차: MeshyDebugWindow로 오류 상황을 하나씩 확인.
   - 잘못된 키로 401
   - 비행기 모드로 네트워크 오류와 재개
   - 앱을 강제 종료한 뒤 job.json으로 재개되는지
-- 4일차: 모델을 다시 불러온 뒤 그림자, 배치, 어깨 높이(줄자 50cm 기준)가 유지되는지 확인. 매핑을 일부러 빼고 대체 방식 로그를 확인.
-- 5일차: 실기기에서 사진 1장과 3장으로 처음부터 끝까지 실행. 소요 시간, 크레딧, 닮은 정도를 기록.
+- 5일차: 모델을 다시 불러온 뒤 그림자, 배치, 어깨 높이(줄자 50cm 기준)가 유지되는지 확인. 매핑을 일부러 빼고 대체 방식 로그를 확인.
+- 6일차: 실기기에서 사진 1장과 3장으로 처음부터 끝까지 실행. 소요 시간, 크레딧, 닮은 정도를 기록.
