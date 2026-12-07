@@ -82,4 +82,6 @@ crashlytics-build.properties
 *.jks
 
 Tools/meshy-test/images/
+Tools/meshy-test/input/
+Tools/meshy-test/node_modules/
 Tools/meshy-test/output/

@@ -55,11 +55,11 @@
 
 SampleDog 대신 체형이 다른 새 강아지 사진을 씀. 사진은 무료 사용 가능한 이미지나 지인 강아지 사진을 쓰고, 출처를 Docs/rig-decision.md에 적음.
 
-| 구분 | 예시 견종 | 확인하려는 것 |
+| 구분 | 강아지 | 확인하려는 것 |
 |---|---|---|
-| A. 짧은 다리, 긴 몸 | 닥스훈트, 웰시코기 | SampleDog 뼈대 비율과 가장 다름. 이식 시 다리 길이가 맞는지 |
-| B. 긴 다리, 마른 몸 | 그레이하운드, 보더콜리 | 다리가 길 때 이식·리깅 모두 관절 위치가 맞는지 |
-| C. 작고 털이 많은 몸 | 포메라니안, 말티즈 | 털에 다리가 가려질 때 limbs_not_separated가 나오는지 |
+| A. 털 많은 소형견 | 우리 강아지 (비숑, 사진 3장) | 털에 다리가 가려질 때, 옷 입은 사진 처리 |
+| B. 짧은 다리, 긴 몸 | 닥스훈트 (사진 1장) | SampleDog 뼈대 비율과 가장 다름. 이식 시 다리 길이가 맞는지 |
+| C. 긴 다리, 마른 몸 | 러처 (사진 1장) | 다리가 길 때 이식·리깅 모두 관절 위치가 맞는지 |
 
 - 강아지마다 사진 3장을 준비함: ① 얼굴 가까이 ② 서 있는 몸 전체 ③ 전체적인 모습.
 
@@ -77,6 +77,7 @@ Using the reference photos of this specific dog, create the same dog standing on
 Keep the exact coat color, markings, ear shape, face, and body proportions. Do not make the markings symmetric.
 Legs straight and clearly separated, tail visible, head facing forward, mouth closed.
 Plain white background, even lighting, no collar or accessories.
+Keep the tail's natural shape (a curled tail stays curled), but hold it slightly raised so it does not touch or lie on the back, with a small visible gap between the tail and the back.
 ```
 
 - 대칭은 자세만 해당함. 실제 강아지의 비대칭 무늬·반점은 그대로 유지해야 닮아 보임.

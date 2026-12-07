@@ -1,0 +1,12 @@
+{
+  "name": "meshy-test",
+  "private": true,
+  "type": "module",
+  "description": "Day 1 Meshy v2 test (Docs/automation-plan.md)",
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "sharp": "^0.35.6"
+  }
+}
