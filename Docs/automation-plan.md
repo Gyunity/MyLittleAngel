@@ -8,9 +8,11 @@
 |---|---|---|
 | 1일차 | 새 강아지 3마리 × 생성 경로 2가지 + Meshy 리깅 시험 | 리메시 GLB 6개 확보, R1·R2 닮은 정도 비교, Meshy 리깅 V자 접힘 여부, 실제 뼈 이름, height_meters 의미 기록 |
 | 2일차 | Blender 이식 스크립트 시험 + 생성 경로·리깅 방식 결정 | 같은 6개 모델에 헤드리스 이식 실행, 비교표와 결정을 Docs/rig-decision.md에 기록 |
-| 3일차 | Meshy 호출 기반 | MeshyDebugWindow에서 잔액·생성·조회 호출 성공 |
-| 4일차 | 파이프라인 | 에디터에서 사진 1장 → persistentDataPath/dogs/{id}/model.glb 생성 |
-| 5일차 | 앱 코드에 연결 | 다시 불러온 모델에서 그림자·배치·어깨 높이(줄자 50cm) 유지 |
+| 3일차 | Meshy 호출 기반 | 무료 점검(잔액, log.json 5종 작업 조회, 목록, 401) 통과 + rig check 1크레딧 생성·폴링 성공 |
+| 4일차 | 파이프라인 (R2 고정) | 에디터에서 사진 1장 → image-to-image → 확인 → 3D → 리메시 → 리깅 → persistentDataPath/dogs/{id}/model.glb 생성 |
+| 5일차 | 앱 코드에 연결 (Meshy 리그) | 다시 불러온 Meshy 리그 모델에서 걷기·그림자·배치·어깨 높이(줄자 50cm) 유지 |
+
+> **결정 (12/8)**: 리깅은 **Meshy quadruped 리깅**, 생성 경로는 **R2**(image-to-image 멀티뷰 → multi-image-to-3d). 1마리 47크레딧. 근거는 Docs/rig-decision.md.
 | 6일차 | 생성 화면 + 실기기 E2E | 실기기에서 사진 1장·3장 각각 처음부터 끝까지 성공, 시간·크레딧·닮은 정도 기록 |
 
 > 검증이 이틀로 늘어 6일차는 2주차 첫날로 넘어갈 수 있음.
@@ -21,6 +23,7 @@
 
 - 기획서 10번 1주차 목표: "사진(1~3장) → 생성 → 뼈대 → 앱 다운로드" 자동화. 지금은 Node.js 스크립트(저장소 밖)와 Blender 수작업으로 하고 있음.
 - README 결정: Meshy 리깅 API(quadruped)는 걸을 때 몸이 V자로 접혀서 Blender 뼈대 이식을 택했음. 이번에는 두 방식을 처음부터 같은 조건으로 비교하고, 결과로 기본 방식을 정함. 어느 쪽이든 바꿔 끼울 수 있게 IRigStep으로 분리함 (사용자 결정).
+  - 결과: v2 리깅에서는 V자 접힘이 재현되지 않아 **Meshy 리깅으로 확정**. IRigStep은 유지하고 구현은 MeshyRigStep 하나만 둠.
 - 테스트는 SampleDog가 아닌 새 강아지 사진으로 처음부터 진행함. SampleDog는 이미 Blender 이식에 맞춰진 기준 모델이라, 실제 유저 사진에서 두 방식이 어떻게 동작하는지 알 수 없기 때문.
 - API 키 입력 화면은 만들지 않음. 개발 단계에서는 로컬 파일에서 읽고, 출시 단계에서는 서버 경유로 바꾸는 것을 추후 작업으로 둠.
 - 기준 문서: Meshy API v2 (https://api.meshy.ai/openapi/v2/). v1은 2027-01-15부터 신기능이 없고 2027-03-15에 종료됨. 이 계획이 끝나기 전에 v1이 꺼지므로 처음부터 v2로 작성.
@@ -32,20 +35,21 @@
 
 | 용도 | 호출 | 핵심 요청값 | 결과 위치 |
 |---|---|---|---|
-| 리깅용 이미지 만들기 | POST /openapi/v1/image-to-image (v2 문서에도 v1 경로로 표기됨, 확인 필요) | prompt(필수), image_urls(참고 사진 1~5장, data URI 가능), ai_model(nano-banana 계열 또는 GPT Image 계열, 필수), generate_multi_view:true(보통 3방향), remove_background(선택) | image_urls (멀티뷰면 방향마다 1장). multi-image-to-3d에 input_task_id로 바로 연결 가능 |
-| 사진 1장 | POST /openapi/v2/image-to-3d | image_url(data URI 가능, 20MB 이하), ai_model:"latest"(7.5), should_texture:true, texture_model:"meshy-7"(v2에서 필수), enable_pbr:true, texture_resolution:"2k", pose_mode는 보내지 않음(확인 필요), target_formats:["glb"] | output.model_urls.glb |
-| 사진 2~3장 | POST /openapi/v2/multi-image-to-3d | image_urls(1~4장, 첫 장은 정면), 나머지는 위와 같음 (texture_model은 meshy-7 또는 n1만 가능) | 같음 |
-| 리메시 | POST /openapi/v2/remesh | input_task_id(생성 작업), topology:"quad", target_polycount:15000 (README에서 가장 좋았던 값) | output.model_urls.glb |
-| 리깅 가능 여부 확인 | POST /openapi/v2/rigging/check | input_task_id(리메시 작업) | result.riggable, animation_type, reasons[] (v2의 정확한 출력 경로는 확인 필요) |
-| 리깅 | POST /openapi/v2/rigging | input_task_id(리메시 작업), animation_type:"quadruped", height_meters(어깨 높이로 계산, 아래 참고). skeleton_template, include_fingers는 보내면 400 | output.rigged_character_glb_url, output.basic_animations.walking_glb_url / running_glb_url |
+| 리깅용 이미지 만들기 | POST /openapi/v2/image-to-image (1일차 확인) | prompt(필수), **reference_image_urls**(참고 사진 1~5장, data URI), ai_model:"nano-banana-2"(6크레딧), generate_multi_view:true(3방향) | output.image_urls (3장). multi-image-to-3d에 input_task_id로 연결 |
+| ~~사진 1장~~ (R1, 사용 안 함) | POST /openapi/v2/image-to-3d | image_url, 나머지는 아래와 같음 | output.model_urls.glb |
+| 3D 생성 (R2) | POST /openapi/v2/multi-image-to-3d | **input_task_id**(image-to-image 작업), ai_model:"latest", should_texture:true, texture_model:"meshy-7", enable_pbr:true, texture_resolution:"2k", target_formats:["glb"] | output.model_urls.glb |
+| 리메시 | POST /openapi/v2/remesh | input_task_id(생성 작업), topology:"quad", target_polycount:15000, target_formats:["glb"] | output.model_urls.glb |
+| 리깅 가능 여부 확인 | POST /openapi/v2/rigging/check | input_task_id(리메시 작업) | 작업 type은 rig-check. **output**.riggable, animatable, animation_type, reasons[] = {code, message} (예: limbs_not_separated) |
+| 리깅 | POST /openapi/v2/rigging | input_task_id(리메시 작업), animation_type:"quadruped", height_meters(**머리 꼭대기까지 전체 높이**, 6-4 참고). skeleton_template, include_fingers는 보내면 400 | 작업 type은 rig. output.rigged_character_glb_url, output.basic_animations.walking_glb_url / running_glb_url |
 | 상태 조회 | GET /openapi/v2/tasks/{id} | 모든 작업 공통 | status: PENDING, IN_PROGRESS, SUCCEEDED, FAILED, CANCELED / progress 0~100 / task_error{type,code,message} / expires_at |
 | 잔액 | GET /openapi/v2/balance (무료) | — | balance |
-| 작업 목록 | GET /openapi/v2/tasks?type=...&sort_by=-created_at | 생성 요청 응답이 끊겼을 때 이중 과금을 막기 위해 확인 | data[] |
+| 작업 목록 | GET /openapi/v2/tasks?type=...&sort_by=-created_at&page_size=n | 생성 요청 응답이 끊겼을 때 이중 과금을 막기 위해 확인 | {data[], has_more} (12/8 확인) |
 
 - 인증: Authorization: Bearer <key>. 생성 요청은 202 + 전체 작업 객체를 돌려줌. 작업 id는 id에 있고 Retry-After 헤더가 붙음.
+- 시각 값(created_at, started_at, finished_at, expires_at)은 epoch ms. 오류 본문은 {type, code, message, doc_url}.
 - 결과 파일은 서명된 URL이고 expires_at(완료 후 최대 3일)에 만료됨. 따라서 완료되면 바로 다운로드함. URL을 저장해 두었다가 나중에 다시 쓰지 않음.
 - 리깅은 리메시 결과(quad 15k, GLB에서는 삼각형 약 3만 개)를 input_task_id로 연결함. 38만 삼각형 제한 안에 들어감.
-- walking_glb_url에는 메시와 걷기 클립이 함께 들어 있음. 앱은 이 파일 하나를 받아서 지금처럼 Legacy Animation으로 재생함. 리깅 결과의 클립 이름이 Walking이고 키워드 "walk"에 매칭되는지는 1일차에 확인.
+- walking_glb_url에는 메시와 걷기 클립이 함께 들어 있음. 앱은 이 파일 하나를 받아서 지금처럼 Legacy Animation으로 재생함. 리깅 결과의 클립 이름이 키워드 "walk"에 매칭되는지는 5일차에 확인 (매칭되지 않아도 첫 클립으로 재생됨).
 
 ---
 
@@ -121,22 +125,54 @@ Keep the tail's natural shape (a curled tail stays curled), but hold it slightly
    - R2가 리깅 결과나 닮은 정도에서 R1보다 나으면 R2를 기본으로 함.
    - 차이가 없으면 단계와 비용이 적은 R1을 기본으로 하고, R2는 rigging check 실패 시 다시 시도하는 경로로 둠.
 
-### 3일차: Meshy 호출 기반
+### 3일차: Meshy 호출 기반 (Tools/meshy-test/run.js에서 확인된 형식을 C#으로 옮김)
 
-- IMeshyKeyProvider와 DevKeyProvider, IMeshyClient와 MeshyDirectClient(v2), DTO, 오류 분류.
-- 에디터 메뉴 MeshyDebugWindow에서 각 호출(잔액, 생성, 조회)을 하나씩 실행해 응답을 확인.
+- 코드: Assets/Scripts/Creation/Meshy/ (6-1 참고). Newtonsoft JSON 패키지 추가, Assets/link.xml로 DTO 보존.
+- MeshyDirectClient: run.js request()의 재시도 규칙을 그대로 옮김.
+  - POST 전송 오류는 재시도하지 않음 (PossiblyCreated 표시)
+  - GET 전송 오류는 2, 4, 8, 16, 30초 간격으로 최대 6회
+  - 429, GET 5xx, 503은 최대 6회 (NoMorePendingTasks 30초, 그 외 Retry-After)
+  - 타임아웃은 GET 30초, POST 120초
+- 직접 호출 코드는 `UNITY_EDITOR || MESHY_DIRECT_CLIENT`에서만 컴파일됨. DEVELOPMENT_BUILD는 Unity 6.6에서 deprecated라서 쓰지 않음. 기기 개발 빌드는 Player Settings의 Scripting Define Symbols에 MESHY_DIRECT_CLIENT를 넣고, 출시 빌드에서는 뺌.
+- 에디터 메뉴:
+  - **Tools/Meshy Debug**: 잔액, 작업 조회와 폴링, 목록, 단계별 생성(유료는 예상 크레딧과 잔액을 보여주는 확인 창), 결과 다운로드. 만든 작업 id는 Library/MeshyDebug/history.json에 바로 저장.
+  - **Tools/Meshy Free Check**: 무료 호출만으로 점검. 배치 모드는 `-executeMethod MyLittleAngel.Creation.EditorTools.MeshyFreeCheck.RunBatch`.
+- 12/8 무료 점검 통과: 잔액 977, log.json의 image-to-image, multi-image-to-3d, remesh, rig-check, rig 작업 모두 파싱, 목록 응답 {data, has_more}, 잘못된 키는 401(Auth). 로그에 키 노출 없음.
+- 남은 것: rig check 1크레딧 생성과 폴링 (사용자 확인 후 실행).
 
-### 4일차: 파이프라인
+### 4일차: 파이프라인 (R2 고정)
 
-- DogCreationPipeline 상태 머신을 만듦. 순서는 사진 전처리 → (R2면 리깅용 이미지 생성 → 유저 확인) → 생성 → 리메시 → 리깅 확인 → 리깅 → 다운로드. (Blender 기본이면 리메시 → 다운로드 → PC 이식)
-- 폴링, 재시도, 작업 상태 저장과 재개, GlbDownloader.
-- 에디터에서 사진 1장으로 처음부터 끝까지 실행해 persistentDataPath/dogs/{id}/model.glb가 생기는지 확인.
+- DogCreationPipeline 순서:
+  1. 사진 1~3장 전처리
+  2. image-to-image(멀티뷰)
+  3. **유저 확인**: 3장을 보고 진행하거나 다시 만듦 (다시 만들면 6크레딧. 3D 30크레딧을 쓰기 전에 멈출 수 있음)
+  4. multi-image-to-3d(input_task_id)
+  5. remesh
+  6. rig check
+  7. rigging(height_meters)
+  8. walking.glb 다운로드
+- run.js 방식을 그대로 옮김:
+  - 단계별 작업 id를 job.json에 즉시 저장 (임시 파일에 쓴 뒤 교체)
+  - resume: 단계마다 GET으로 확인. SUCCEEDED이고 만료 전이면 재사용, 진행 중이면 이어서 폴링, 그 외에는 새로 요청. 한 단계를 새로 요청하면 뒤 단계도 모두 새로 요청. riggable=false면 리깅은 하지 않음.
+  - server_error, timeout, service_unavailable로 FAILED면 같은 요청으로 1회 다시 생성
+  - 다운로드는 .part로 받은 뒤 이름 변경, 3회 재시도. URL이 만료되면 GET으로 새로 받음.
+- 새로 넣는 것: POST 응답을 못 받았을 때(PossiblyCreated) 다시 만들기 전에 `GET /tasks?type=`로 최근 2분 안의 같은 type 작업을 확인함.
+- 시작 전 잔액이 47보다 적으면 막음.
+- 에디터에서 사진 1장으로 처음부터 끝까지 실행해 persistentDataPath/dogs/{id}/model.glb(= walking.glb)가 생기는지 확인. 47크레딧이 드므로 실행 전에 확인을 받음.
 
-### 5일차: 앱 코드에 연결
+### 5일차: 앱 코드에 연결 (Meshy 리그)
 
-- GlbRuntimeLoader가 런타임에 다른 경로의 GLB를 다시 불러올 수 있게 바꿈.
-- DogBoneMap 레이어를 추가해 하드코딩된 뼈 이름을 대체. (Blender 기본이면 SampleDog 프로필만 써도 되므로 최소한으로)
-- 어깨 높이를 height_meters와 SetShoulderHeightCm 둘 다에 연결.
+- GlbRuntimeLoader가 런타임에 다른 경로의 GLB를 다시 불러올 수 있게 바꿈 (LoadAsync).
+- DogBoneMap:
+  - **MeshyQuadruped 프로필이 주 경로**. meshy-rig-bones.md의 기준점 뼈(chest, head, clavicle.L/R, rearUpr.L/R, frontToe/rearToe, hips 아래 tail* 2~6개)로만 매핑함.
+  - SampleDog 프로필은 기존 StreamingAssets 모델용으로 유지.
+- 꼬리 흔들기는 꼬리 뼈 개수에 맞춰 회전을 나눔. 발 그림자는 frontToe/rearToe를 씀.
+- walking.glb 클립 이름이 "walk"에 매칭되는지 확인.
+- 어깨 높이:
+  - height_meters = 어깨cm/100 × k. height_meters가 머리 꼭대기까지의 높이이므로 k = 전체높이/어깨높이(> 1).
+  - k는 A/B/C 리깅 모델에서 측정함.
+  - 최종 크기는 SetShoulderHeightCm이 맞춤.
+- clavicle 기준 어깨 높이 측정이 맞는지 확인 (줄자 50cm).
 - 그림자와 배치가 모델을 새로 불러온 뒤 다시 초기화되는지 확인.
 
 ### 6일차: 생성 화면과 실기기 E2E
@@ -144,25 +180,26 @@ Keep the tail's natural shape (a curled tail stays curled), but hold it slightly
 - 사진 선택(1~3장, 안내 문구), 어깨 높이 입력, 생성 중 화면(진행률), 오류 화면.
 - 실기기에서 1장과 3장으로 각각 생성해 닮은 정도와 비용을 비교 (기획서 6번 검증 항목).
 
-### [분기] 2일차에 Blender 이식을 기본으로 정했을 때
+### 예비 방법: Blender 이식 (기본 경로 아님)
 
-- 파이프라인: 생성 → 리메시 → 다운로드에서 멈춤. rigging check와 rigging 단계는 끄고(PipelineOptions.UseMeshyRig=false) 비용은 35크레딧.
-- 3~4일차 작업은 그대로 진행.
-- 이식은 처음에는 PC에서 blender -b -P transfer.py in.glb out.glb로 실행하고 adb push로 앱에 넣음.
-- 서버로 옮기는 작업 (2주차 이후): Blender를 돌릴 작업 서버(Docker + Blender)를 둠. 리메시 GLB를 받아 이식한 GLB를 돌려주는 엔드포인트를 만들고, IRigStep 인터페이스의 ServerRigTransferStep 구현을 추가함. 이 서버가 출시용 Meshy 프록시와 같은 서버가 됨.
-- 뼈 이름은 SampleDog 그대로이므로 DogBoneMap은 SampleDog 프로필을 쓰고, 걷기 클립도 SampleDog 것을 씀.
+- Meshy 리깅으로 확정했으므로 PipelineOptions.UseMeshyRig는 만들지 않음.
+- Tools/rig-transfer/transfer.py는 보관만 함. 리깅 422(포즈 추정 실패)나 riggable=false가 반복될 때 리메시 GLB로 PC에서 수동 실행함.
+  - 실행: `blender -b --factory-startup -P transfer.py -- in.glb out.glb`
+  - 결과 GLB는 SampleDog 뼈 이름이라 DogBoneMap의 SampleDog 프로필로 동작함.
+- 한계: 짧은 다리 견종(B)에서 관절 위치가 어긋남.
 
 ---
 
 ## 3. 상태 확인 (폴링과 진행률)
 
-- 생성 직후에는 Retry-After만큼 기다린 뒤 GET /tasks/{id}를 호출함. 이후 간격은 Retry-After 헤더가 있으면 그 값, 없으면 5초 (공식 권장값). GET 타임아웃은 30초, POST 타임아웃은 60초.
+- 생성 직후에는 Retry-After만큼 기다린 뒤 GET /tasks/{id}를 호출함. 이후 간격은 Retry-After 헤더가 있으면 그 값, 없으면 5초 (공식 권장값). GET 타임아웃은 30초, POST 타임아웃은 120초 (data URI 사진 업로드가 수 MB라 run.js와 같게).
 - SSE stream은 쓰지 않음. UnityWebRequest로는 구현이 복잡하고 폴링으로 충분함.
 - 진행률 표시: 단계별 가중치를 정하고 그 안에서 작업의 progress(0~100)로 채움.
 
 | 단계 | 비중 | 공식 중간값 |
 |---|---|---|
-| 생성 | 0~55% | 약 2분 |
+| 리깅용 이미지 (유저 확인 전) | 별도 화면 | 약 30초 |
+| 생성 | 0~55% | 약 3분 (1일차 R2) |
 | 리메시 | 55~80% | 약 2분 |
 | 리깅 확인 | 80~83% | — |
 | 리깅 | 83~95% | 약 40초 |
@@ -180,7 +217,8 @@ Keep the tail's natural shape (a curled tail stays curled), but hold it slightly
 | 상황 | 감지 | 처리 |
 |---|---|---|
 | 키 오류 | 401, 403(ip_not_authorized) | 재시도하지 않음. 개발 로그에 "meshy.local.json / .env 키 확인"을 남기고 생성 화면에 "설정 오류"를 표시 |
-| 크레딧 부족 | 시작 전 GET /balance가 필요 크레딧(41)보다 적음, 또는 402 | 시작을 막음. 402가 중간 단계에서 나면 그 단계에서 멈추고 job을 저장해 충전 후 이어서 진행 |
+| 크레딧 부족 | 시작 전 GET /balance가 필요 크레딧(47)보다 적음, 또는 402 | 시작을 막음. 402가 중간 단계에서 나면 그 단계에서 멈추고 job을 저장해 충전 후 이어서 진행 |
+| 키 크레딧 한도 | 402 code=credit_limit_reached (1일차에 2번 발생) | 잔액이 있어도 키 한도에 걸린 것. "Meshy 사이트에서 키 한도 상향"을 안내하고 job을 저장해 이어서 진행 |
 | 요청 제한 | 429 Rate limit exceeded | Retry-After만큼 기다린 뒤 재시도 |
 | 동시 작업 초과 | 429 NoMorePendingTasks | 30초 간격으로 재시도 |
 | 네트워크 끊김, 5xx | 예외 또는 타임아웃 | 지수 백오프(2, 4, 8, 16, 30초), 최대 6회. 그래도 안 되면 "연결 끊김"을 표시하고 job을 저장. POST 응답을 못 받은 경우 다시 만들기 전에 GET /tasks?type=..&sort_by=-created_at로 최근 2분 안에 같은 type 작업이 있는지 확인해 이중 과금을 막음 |
@@ -197,18 +235,18 @@ Keep the tail's natural shape (a curled tail stays curled), but hold it slightly
 
 | 단계 | 크레딧 |
 |---|---|
-| 생성 (사진 1장, 2~3장 모두 2K 텍스처 기준) | 30 |
+| 리깅용 이미지 image-to-image (nano-banana-2, 멀티뷰) | 6 |
+| 3D 생성 multi-image-to-3d (2K 텍스처) | 30 |
 | 리메시 quad 15k | 5 |
 | 리깅 확인 | 1 |
 | 리깅 quadruped (걷기·달리기 포함) | 5 |
-| **합계 (Meshy 리깅 경로)** | **41** |
-| Blender 이식 경로 | 35 |
+| **합계 (R2 + Meshy 리깅, 1일차 실측과 같음)** | **47** |
 | 선택: 라이브러리 애니메이션 (예: 대기 동작) | 동작당 +3 |
 
 - 8K 텍스처를 쓰면 +5, geometry_resolution 2k를 쓰면 +5.
-- 실패한 작업은 환불됨. 리깅 확인에서 막힌 경우에는 36에서 멈춤.
-- 리깅용 이미지 단계(R2): 모델마다 가격이 달라 가격표 확인 필요. 3D 생성 전에 유저가 이미지를 확인하므로, 마음에 들지 않으면 3D 생성 30크레딧을 쓰기 전에 멈출 수 있음.
-- 1~2일차 테스트 비용: 3마리 × 2경로 × 41 = 246크레딧 + 이미지 단계 비용. Blender 이식 시험과 Gemini 앱 비교는 크레딧이 들지 않음.
+- 실패한 작업은 환불됨. 리깅 확인에서 막힌 경우에는 42에서 멈춤.
+- 리깅용 이미지 가격은 모델마다 다름 (nano-banana 3, nano-banana-2 6, nano-banana-pro 9, GPT Image 계열 12). 3D 생성 전에 유저가 이미지를 확인하므로, 마음에 들지 않으면 3D 생성 30크레딧을 쓰기 전에 멈출 수 있음. 이미지를 다시 만들면 1회당 +6.
+- 1일차 테스트 실제 비용은 약 296크레딧 (rig-decision.md 크레딧 표).
 - API 키는 Pro 플랜 이상에서만 만들 수 있음.
 
 ---
@@ -219,21 +257,23 @@ Keep the tail's natural shape (a curled tail stays curled), but hold it slightly
 
 | 파일 | 역할 |
 |---|---|
-| Meshy/IMeshyClient.cs | 메서드: CreateImageTo3D, CreateMultiImageTo3D, CreateRemesh, CreateRigCheck, CreateRig, GetTask, ListTasks, GetBalance. 출시용 서버 프록시로 바꾸는 지점 |
-| Meshy/MeshyDirectClient.cs | v2를 UnityWebRequest로 직접 호출. #if UNITY_EDITOR \|\| DEVELOPMENT_BUILD 안에서만 컴파일하므로 릴리스 빌드에는 직접 호출 코드가 들어가지 않음 |
-| Meshy/IMeshyKeyProvider.cs, DevKeyProvider.cs | 에디터: 프로젝트 루트의 .env(이미 gitignore됨)에서 MESHY_API_KEY를 읽음. 실기기 개발 빌드: persistentDataPath/meshy.local.json을 adb push로 넣어 읽음. StreamingAssets와 Resources에는 절대 두지 않음 (APK에 포함되기 때문) |
-| Meshy/MeshyModels.cs | v2 작업 객체 DTO (input/output, task_error, balance) |
-| Meshy/MeshyException.cs | 오류 종류 enum: Auth, Credits, RateLimit, Concurrency, Network, Server, TaskFailed, NotRiggable, Expired |
-| Meshy/MeshyTaskPoller.cs | Retry-After나 5초 간격으로 폴링, 진행률 콜백, 취소 토큰 |
-| DogCreationPipeline.cs | 단계 상태 머신, 재시도와 재개, PipelineOptions(UseMeshyRig 등), IRigStep(Meshy 또는 서버 이식) |
+| Meshy/IMeshyClient.cs ✅ | 메서드: CreateImageToImage, CreateMultiImageTo3D, CreateRemesh, CreateRigCheck, CreateRig, GetTask, ListTasks, GetBalance. 출시용 서버 프록시로 바꾸는 지점 |
+| Meshy/MeshyDirectClient.cs ✅ | v2를 UnityWebRequest로 직접 호출. `#if UNITY_EDITOR \|\| MESHY_DIRECT_CLIENT` 안에서만 컴파일하므로 릴리스 빌드에는 직접 호출 코드가 들어가지 않음 |
+| Meshy/IMeshyKeyProvider.cs, DevKeyProvider.cs ✅ | 에디터: 프로젝트 루트의 .env(이미 gitignore됨)에서 MESHY_API_KEY를 읽음. 실기기 개발 빌드: persistentDataPath/meshy.local.json({"MESHY_API_KEY":"..."})을 adb push로 넣어 읽음. StreamingAssets와 Resources에는 절대 두지 않음 (APK에 포함되기 때문) |
+| Meshy/MeshyModels.cs ✅ | v2 작업 객체 DTO (output은 작업 종류별 필드를 한 클래스에 모음, task_error, balance, 목록, 요청 DTO) |
+| Meshy/MeshyDefaults.cs ✅ | run.js 상수 (R2 프롬프트, 이미지 모델, 생성·리메시 옵션, 비용, 타임아웃·재시도 값) |
+| Meshy/MeshyException.cs ✅ | 오류 종류 enum: Auth, Credits, KeyLimit, RateLimit, Concurrency, Network, Server, BadRequest, PoseFailed, TaskFailed, NotRiggable, Expired, Canceled. HTTP 상태와 본문으로 분류 |
+| Meshy/MeshyTaskPoller.cs ✅ | Retry-After나 5초 간격으로 폴링, 진행률 콜백, 취소 토큰 |
+| DogCreationPipeline.cs | 단계 상태 머신 (R2 고정), 재시도와 재개, IRigStep(구현은 MeshyRigStep 하나) |
 | DogCreationJob.cs | job.json 저장과 읽기 (단계별 작업 id, 어깨 높이, 사진 수) |
-| PhotoPreprocessor.cs | 긴 변을 2048px로 줄이고 JPEG로 인코딩해 data URI로 변환. 1장이면 image-to-3d, 2~3장이면 multi(정면을 첫 장으로) |
+| PhotoPreprocessor.cs ✅ | 긴 변을 2048px로 줄이고 흰 배경 합성, JPEG(90)로 인코딩해 data URI로 변환. 사진 1~3장 모두 image-to-image 참고 사진으로 보냄. jpg/png만 받음 (Unity LoadImage는 webp를 읽지 못함). EXIF 회전은 6일차 갤러리 연동 때 처리 |
 | GlbDownloader.cs | URL을 persistentDataPath/dogs/{id}/model.glb로 저장 (임시 파일에 받은 뒤 이름 변경) |
-| DogBoneMap.cs | 역할(Chest, Head, TailPrefix, FrontLegL/R, BackLegL/R)과 실제 뼈 이름을 연결. SampleDog 프로필과 MeshyQuadruped 프로필(1일차에 채움)을 두고, 로딩 후 자동으로 골라 결과를 로그로 남김 |
-| ShoulderToRigHeight.cs | 어깨 높이(cm)를 height_meters로 변환 |
+| DogBoneMap.cs | 역할(Chest, Head, Tail[], FrontLegL/R, BackLegL/R, 발끝)과 실제 뼈 이름을 연결. MeshyQuadruped 프로필(주 경로, meshy-rig-bones.md)과 SampleDog 프로필을 두고, 로딩 후 자동으로 골라 결과를 로그로 남김 |
+| ShoulderToRigHeight.cs | 어깨 높이(cm)를 height_meters(전체 높이)로 변환. 어깨cm/100 × k (k = 전체/어깨) |
 | DogCreationUI.cs | 사진 선택, 어깨 높이, 진행률, 오류 화면 (uGUI) |
 | Debug/BoneDumpLogger.cs | 1일차용. 뼈 계층을 로그로 출력 |
-| Editor/MeshyDebugWindow.cs | 호출을 하나씩 테스트하는 에디터 창 |
+| Editor/MeshyDebugWindow.cs ✅ | 호출을 하나씩 테스트하는 에디터 창 (Tools/Meshy Debug) |
+| Editor/MeshyFreeCheck.cs ✅ | 무료 호출 점검 (Tools/Meshy Free Check, 배치 모드 가능) |
 
 ### 6-2. 수정할 것
 
@@ -243,9 +283,11 @@ Keep the tail's natural shape (a curled tail stays curled), but hold it slightly
 | Assets/Scripts/DogGroundShadow.cs | Loaded가 두 번째로 올 때 기존 블롭을 없애고 다시 만듦. 다리 판정(227행)에 DogBoneMap을 함께 사용 |
 | Assets/Scripts/TapToPlace.cs | 모델을 새로 불러오면 배치 상태를 초기화 (다시 숨기고 첫 터치에 배치) |
 | Assets/Scenes/ARTest.unity | 생성 UI Canvas와 Pipeline 오브젝트 추가 |
-| .gitignore | meshy.local.json, **/meshy.local.json, UserSettings/meshy* 추가 |
-| Packages/manifest.json | com.unity.nuget.newtonsoft-json 추가 (JsonUtility는 null과 중첩 객체 처리가 약함) |
-| README.md, Docs/planning.md | 비용(35 → 41)과 생성 시간(약 5분) 수정, 리깅 결정 업데이트 |
+| .gitignore ✅ | meshy.local.json, **/meshy.local.json 추가 (디버그 기록은 Library 아래라 이미 제외됨) |
+| Packages/manifest.json ✅ | com.unity.nuget.newtonsoft-json 3.2.1 추가 (JsonUtility는 null과 중첩 객체 처리가 약함) |
+| Assets/link.xml ✅ | IL2CPP 코드 제거에서 MyLittleAngel.Creation.Meshy DTO 보존 |
+| README.md, Docs/planning.md | 비용(47)과 생성 시간(약 5분) 수정, 리깅 결정 업데이트 |
+| ProjectSettings (Android Scripting Define Symbols) | 기기 개발 빌드에서만 MESHY_DIRECT_CLIENT 추가 (6일차) |
 
 ### 6-3. 뼈 매핑 실패 시 동작 (DogBoneMap이 역할을 못 찾을 때)
 
@@ -278,25 +320,16 @@ Keep the tail's natural shape (a curled tail stays curled), but hold it slightly
 
 ## 7. 아직 확인이 필요한 것
 
-1. 1~2일차에 확인할 것:
-   - V자 접힘 여부 (Meshy 클립, 앱 흐름)
-   - Meshy quadruped 리그의 실제 뼈 이름 (문서에 없음), 견종마다 같은지
-   - 걷기 클립 이름 (Walking?)
-   - Blender 이식이 SampleDog와 체형이 다른 견종(짧은 다리, 긴 다리, 털 많은 몸)에서도 맞는지
-   - 리깅용 이미지(R2)가 원본 강아지의 무늬·얼굴을 유지하는지, 리깅 결과를 실제로 개선하는지
-   - image-to-image의 v2 경로와 모델별 크레딧, 어떤 ai_model이 강아지에 가장 잘 맞는지
-2. 어깨 높이 → height_meters 변환:
-   - quadruped에서 height_meters가 전체 높이인지, 머리·귀를 포함하는지
-   - k값
-   - 리깅 품질이 크기에 따라 달라지는지
-3. 생성 GLB가 항상 +Z를 보는지. 아니라면 회전할 방법이 필요함 (v2 Resize에는 회전이 없음. 앱이나 Blender에서 회전한 GLB를 model_url로 보내는 방법).
-4. v2 rigging check 결과가 output에 있는지 result에 있는지, v2 balance 경로 (마이그레이션 문서에서 추론한 것).
-5. pose_mode(a-pose 등)를 넣으면 사족보행 모델에 도움이 되는지, 아니면 오히려 해가 되는지.
-6. v2 quad 리메시 결과가 README의 quad 15k(v1)와 같은 품질인지. v2 GLB는 quad를 삼각형으로 나눠 저장함.
-7. 사진 선택 방법: 실기기 갤러리를 열려면 NativeGallery(외부 플러그인)가 필요함. 추가할지 결정 필요. 그 전까지는 에디터 파일 선택 창과 persistentDataPath/input/ 폴더를 씀.
-8. 텍스처가 리깅 후에도 유지되는지 (v2 리깅 출력에는 텍스처 URL이 없음. GLB에 포함되는지 확인).
-9. consumed_credits 실제 합계가 41인지 1일차 로그로 확인.
-10. 생성 도중 결과 URL 만료(3일)와 job 재개가 충돌하는 경우의 UX.
+> 1~2일차로 해결됨: V자 접힘(없음), Meshy 뼈 이름(meshy-rig-bones.md), R2 품질, image-to-image v2 경로·크레딧(6), height_meters 의미(머리 꼭대기까지 전체 높이), rig check 출력 위치(output), balance 경로, 1마리 비용(47), 목록 응답 형태({data, has_more}).
+
+1. walking.glb의 걷기 클립 이름이 "walk"에 매칭되는지 (5일차).
+2. 어깨 높이 → height_meters의 k값 (A/B/C 리깅 모델에서 측정, 5일차). 리깅 품질이 크기에 따라 달라지는지.
+3. clavicle 기준 어깨 높이 측정이 맞는지 (5일차, 줄자 50cm).
+4. 생성 GLB가 항상 +Z를 보는지. B는 +Z 확인(2일차 Blender 정렬). 아니라면 회전할 방법이 필요함.
+5. 사진 선택 방법: 실기기 갤러리를 열려면 NativeGallery(외부 플러그인)가 필요함. 추가할지 결정 필요. 그 전까지는 에디터 파일 선택 창과 persistentDataPath/input/ 폴더를 씀. EXIF 회전도 이때 처리.
+6. 텍스처가 리깅 후에도 유지되는지 (v2 리깅 출력에는 텍스처 URL이 없음. walking.glb에 포함되는지 앱에서 확인).
+7. 생성 도중 결과 URL 만료(3일)와 job 재개가 충돌하는 경우의 UX.
+8. 이미지 모델 선택: nano-banana-2 외 모델(pro 등)이 털·무늬를 더 잘 유지하는지 (2주차 이후).
 
 ---
 
