@@ -76,6 +76,8 @@ crashlytics-build.properties
 
 # API keys and secrets
 .env
+meshy.local.json
+**/meshy.local.json
 
 # Android signing keys
 *.keystore
