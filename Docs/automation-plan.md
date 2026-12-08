@@ -159,6 +159,13 @@ Keep the tail's natural shape (a curled tail stays curled), but hold it slightly
 - 새로 넣는 것: POST 응답을 못 받았을 때(PossiblyCreated) 다시 만들기 전에 `GET /tasks?type=`로 최근 2분 안의 같은 type 작업을 확인함.
 - 시작 전 잔액이 47보다 적으면 막음.
 - 에디터에서 사진 1장으로 처음부터 끝까지 실행해 persistentDataPath/dogs/{id}/model.glb(= walking.glb)가 생기는지 확인. 47크레딧이 드므로 실행 전에 확인을 받음.
+- 12/8 구현 (실제 Meshy 호출은 아직 안 함):
+  - 코드: Pipeline/DogCreationPipeline.cs, DogCreationJob.cs(job.json), GlbDownloader.cs, AtomicFile.cs, Meshy/FakeMeshyClient.cs(에디터 전용 가짜 서버), Editor/MeshyPipelineFakeCheck.cs, Meshy Debug 창 "파이프라인 시험" 칸(가짜/실제).
+  - 진행률: Preview(전처리 0–10, 이미지 10–95, 받기 95–100)와 Build(3장 표) 두 막대.
+  - 취소는 "중지"(job 저장, 이어하기 가능)와 "폐기"(폴더 삭제)로 나눔. Meshy 서버 작업은 취소하지 않음.
+  - 이중 과금 확인은 type 필터 없이 목록 20개를 받아 task.type으로 맞추고, POST를 보낸 시각 기준 −10초~+2분 안, job history에 없는 작업만 채택.
+  - 가짜 시나리오 21개 통과 (정상, 확인 대기 재시작, 다시 만들기, 폴링 중 취소 후 재개, 만료, 자동 재시도 1회, 응답 없음 채택/재전송, 목록 실패 후 재시작, 잔액 부족, riggable=false, 422, URL 만료, 402, 비용 확인 취소).
+  - 남은 것: 실제 47크레딧 E2E (승인 후). 실제 목록 응답에서 rig-check/rig 작업의 type 값이 맞는지 확인 (무료).
 
 ### 5일차: 앱 코드에 연결 (Meshy 리그)
 

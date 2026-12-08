@@ -1,0 +1,187 @@
+// 4일차: 강아지 1마리 생성 작업의 상태. persistentDataPath/dogs/{dogId}/job.json에 저장.
+// 단계마다 작업 id와 상태를 바로 저장하므로 앱이 꺼져도 DogCreationPipeline.RunAsync로 이어감 (run.js log.json 역할).
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Converters;
+using UnityEngine;
+using UnityEngine.Scripting;
+
+namespace MyLittleAngel.Creation.Pipeline
+{
+    public enum JobState
+    {
+        Preparing,       // 사진 전처리 중
+        Running,         // 진행 중 (앱이 이 상태로 꺼졌으면 RunAsync로 이어감)
+        AwaitingConfirm, // 리깅용 이미지 3장 확인 대기 ("진행" 또는 "다시 만들기")
+        Paused,          // 중지, 네트워크·402 등. RunAsync로 이어감
+        Done,            // model.glb 있음
+        Failed,          // 작업 실패 (재시도 후에도), 422, 다운로드 실패. RunAsync로 다시 시도 가능
+        NotRiggable,     // rig check riggable=false. 리깅하지 않음, remesh.glb만 있음
+    }
+
+    /// <summary>단계 이름 = 작업 type 값 (목록 확인에서 task.type과 비교)</summary>
+    public static class StageNames
+    {
+        public const string ImageToImage = "image-to-image";
+        public const string MultiImageTo3D = "multi-image-to-3d";
+        public const string Remesh = "remesh";
+        public const string RigCheck = "rig-check";
+        public const string Rig = "rig";
+
+        public static readonly string[] All = { ImageToImage, MultiImageTo3D, Remesh, RigCheck, Rig };
+    }
+
+    public static class StageStatus
+    {
+        public const string Creating = "CREATING";        // POST 보내기 직전에 저장
+        public const string NoResponse = "NO_RESPONSE";   // POST 응답을 못 받음 → 목록 확인 필요
+        public const string Created = "CREATED";          // id 받음
+    }
+
+    [Preserve]
+    public class StageRecord
+    {
+        [JsonProperty("taskId")] public string TaskId;
+        [JsonProperty("status")] public string Status;           // CREATING / NO_RESPONSE / CREATED / PENDING / IN_PROGRESS / SUCCEEDED / FAILED / CANCELED
+        [JsonProperty("progress")] public int Progress;
+        [JsonProperty("mode")] public string Mode;               // 마지막 실행에서의 판정: reuse / poll / new (표시용)
+        [JsonProperty("postSentUtcMs")] public long? PostSentUtcMs;
+        [JsonProperty("retryCount")] public int RetryCount;
+        [JsonProperty("retryOf")] public string RetryOf;
+        [JsonProperty("consumedCredits")] public int? ConsumedCredits;
+        [JsonProperty("expiresAt")] public long? ExpiresAt;
+        [JsonProperty("error")] public string Error;
+
+        [JsonIgnore] public bool IsEmpty => TaskId == null && Status == null;
+    }
+
+    [Preserve]
+    public class JobError
+    {
+        [JsonProperty("kind")] public string Kind;
+        [JsonProperty("message")] public string Message;
+        [JsonProperty("hint")] public string Hint;
+
+        public override string ToString() => $"[{Kind}] {Message}{(string.IsNullOrEmpty(Hint) ? "" : "\n→ " + Hint)}";
+    }
+
+    [Preserve]
+    public class DogCreationJob
+    {
+        public const int CurrentVersion = 1;
+        public const string FileName = "job.json";
+        public const string ModelFileName = "model.glb";     // = walking.glb
+        public const string RemeshFileName = "remesh.glb";   // 리깅 실패·불가 시 보관 (Blender 예비 경로)
+
+        [JsonProperty("version")] public int Version = CurrentVersion;
+        [JsonProperty("dogId")] public string DogId;
+        [JsonProperty("createdUtc")] public string CreatedUtc;
+        [JsonProperty("updatedUtc")] public string UpdatedUtc;
+        [JsonProperty("photoCount")] public int PhotoCount;
+        [JsonProperty("heightMeters")] public float HeightMeters = Meshy.MeshyDefaults.DefaultRigHeightMeters;
+        [JsonProperty("imageModel")] public string ImageModel = Meshy.MeshyDefaults.ImageModel;
+
+        [JsonProperty("state"), JsonConverter(typeof(StringEnumConverter))] public JobState State = JobState.Preparing;
+        /// <summary>유저가 리깅용 이미지를 보고 "진행"을 누름. 이미지를 새로 만들면 false로 돌아감.</summary>
+        [JsonProperty("confirmed")] public bool Confirmed;
+
+        [JsonProperty("stages")] public Dictionary<string, StageRecord> Stages = new();
+        /// <summary>이 job에서 만든(채택한) 모든 작업 id. 목록 확인에서 이미 아는 작업을 제외하는 데 씀.</summary>
+        [JsonProperty("history")] public List<string> History = new();
+
+        [JsonProperty("previewImages")] public List<string> PreviewImages = new(); // job 폴더 기준 상대 경로
+        /// <summary>받은 파일(상대 경로) → 그 파일을 받은 작업 id. 같은 작업이면 다시 받지 않음.</summary>
+        [JsonProperty("downloads")] public Dictionary<string, string> Downloads = new();
+        [JsonProperty("riggable")] public bool? Riggable;
+        [JsonProperty("rigReasons")] public List<string> RigReasons;
+        [JsonProperty("modelPath")] public string ModelPath;     // job 폴더 기준 상대 경로
+        [JsonProperty("remeshPath")] public string RemeshPath;
+        [JsonProperty("lastError")] public JobError LastError;
+
+        /// <summary>job 폴더 (저장하지 않음, 읽을 때 채움)</summary>
+        [JsonIgnore] public string Dir { get; private set; }
+        [JsonIgnore] public string JobFile => Path.Combine(Dir, FileName);
+        [JsonIgnore] public string InputDir => Path.Combine(Dir, "input");
+        [JsonIgnore] public string PreviewDir => Path.Combine(Dir, "preview");
+        [JsonIgnore] public string ModelFile => Path.Combine(Dir, ModelFileName);
+        [JsonIgnore] public string RemeshFile => Path.Combine(Dir, RemeshFileName);
+
+        public static string DogsDir(string baseDir) => Path.Combine(baseDir, "dogs");
+
+        public StageRecord Stage(string name)
+        {
+            if (!Stages.TryGetValue(name, out var r) || r == null) Stages[name] = r = new StageRecord();
+            return r;
+        }
+
+        /// <summary>전처리한 사진 (input/photo_n.jpg), 이름순</summary>
+        public string[] InputPhotos() =>
+            Directory.Exists(InputDir)
+                ? Directory.GetFiles(InputDir, "photo_*.jpg").OrderBy(p => p, StringComparer.Ordinal).ToArray()
+                : Array.Empty<string>();
+
+        public string[] PreviewFiles() => PreviewImages.Select(p => Path.Combine(Dir, p)).ToArray();
+
+        // ---------- 만들기·읽기·저장 ----------
+
+        public static DogCreationJob Create(string baseDir)
+        {
+            var now = DateTime.UtcNow;
+            var id = $"{now:yyyyMMdd-HHmmss}-{Guid.NewGuid().ToString("N").Substring(0, 4)}";
+            var job = new DogCreationJob { DogId = id, CreatedUtc = now.ToString("o") };
+            job.Dir = Path.Combine(DogsDir(baseDir), id);
+            foreach (var s in StageNames.All) job.Stage(s);
+            Directory.CreateDirectory(job.Dir);
+            return job;
+        }
+
+        /// <param name="dirOrFile">job 폴더 또는 job.json 경로</param>
+        public static DogCreationJob Load(string dirOrFile)
+        {
+            var file = Directory.Exists(dirOrFile) ? Path.Combine(dirOrFile, FileName) : dirOrFile;
+            var json = File.ReadAllText(file).TrimStart('﻿');
+            var job = JsonConvert.DeserializeObject<DogCreationJob>(json) ?? throw new InvalidDataException($"{file} 비어 있음");
+            job.Dir = Path.GetDirectoryName(Path.GetFullPath(file));
+            job.Stages ??= new();
+            job.History ??= new();
+            job.PreviewImages ??= new();
+            job.Downloads ??= new();
+            foreach (var s in StageNames.All) job.Stage(s);
+            return job;
+        }
+
+        /// <summary>이어하기 목록. 최근 것부터. 읽지 못한 job은 경고만 남기고 건너뜀.</summary>
+        public static List<DogCreationJob> ListAll(string baseDir)
+        {
+            var list = new List<DogCreationJob>();
+            var dogs = DogsDir(baseDir);
+            if (!Directory.Exists(dogs)) return list;
+            foreach (var dir in Directory.GetDirectories(dogs))
+            {
+                if (!File.Exists(Path.Combine(dir, FileName))) continue;
+                try { list.Add(Load(dir)); }
+                catch (Exception e) { Debug.LogWarning($"[Pipeline] {dir} job.json 읽기 실패: {e.Message}"); }
+            }
+            return list.OrderByDescending(j => j.DogId, StringComparer.Ordinal).ToList();
+        }
+
+        /// <summary>임시 파일에 쓴 뒤 교체 (중간에 꺼져도 job.json이 깨지지 않음)</summary>
+        public void Save()
+        {
+            UpdatedUtc = DateTime.UtcNow.ToString("o");
+            AtomicFile.WriteAllText(JobFile, JsonConvert.SerializeObject(this, Formatting.Indented));
+        }
+
+        /// <summary>폐기: job 폴더를 지움. Meshy 서버 작업은 취소되지 않음 (이미 과금된 것은 환불 안 됨).</summary>
+        public void Delete()
+        {
+            if (Directory.Exists(Dir)) Directory.Delete(Dir, true);
+        }
+
+        public override string ToString() => $"{DogId} {State}";
+    }
+}

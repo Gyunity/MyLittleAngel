@@ -2,5 +2,7 @@
   <!-- Meshy DTO는 Newtonsoft가 리플렉션으로 만들므로 IL2CPP 코드 제거에서 보존 -->
   <assembly fullname="Assembly-CSharp">
     <namespace fullname="MyLittleAngel.Creation.Meshy" preserve="all" />
+    <!-- job.json (DogCreationJob, StageRecord, JobError) -->
+    <namespace fullname="MyLittleAngel.Creation.Pipeline" preserve="all" />
   </assembly>
 </linker>

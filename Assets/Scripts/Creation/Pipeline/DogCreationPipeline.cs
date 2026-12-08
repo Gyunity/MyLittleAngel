@@ -1,0 +1,709 @@
+// 4일차: 사진 → image-to-image(멀티뷰) → 유저 확인 → multi-image-to-3d → remesh → rig check → rigging → walking.glb (R2 고정).
+// resume·재시도 규칙은 Tools/meshy-test/run.js(makePlan, runStage, createAndPoll, download)를 옮김:
+//   단계마다 GET으로 확인 → SUCCEEDED이고 만료 전이면 재사용 / 진행 중이면 이어서 폴링 / 그 외는 새로 요청.
+//   한 단계를 새로 요청하면 뒤 단계도 모두 새로 요청 (입력이 달라지므로).
+//   FAILED가 server_error/timeout/service_unavailable이면 같은 요청으로 1회 다시 생성.
+// 새로 넣은 것: POST 응답을 못 받으면 다시 보내기 전에 작업 목록에서 같은 종류의 최근 작업을 확인 (이중 과금 방지).
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using MyLittleAngel.Creation.Meshy;
+using UnityEngine;
+
+namespace MyLittleAngel.Creation.Pipeline
+{
+    public enum PipelinePhase
+    {
+        Preview, // 확인 전: 사진 전처리 → 리깅용 이미지 (별도 화면)
+        Build,   // 확인 후: 생성 → 리메시 → 리깅 확인 → 리깅 → 다운로드
+    }
+
+    public struct PipelineProgress
+    {
+        public PipelinePhase Phase;
+        public float Percent;      // phase 안에서 0~100
+        public string Stage;       // StageNames 또는 null
+        public string Message;
+        public int QueuePosition;  // PENDING일 때 preceding_tasks
+
+        public override string ToString() =>
+            $"{Phase} {Percent:0}% {Message}{(QueuePosition > 0 ? $" (대기열 {QueuePosition}번째)" : "")}";
+    }
+
+    /// <summary>유료 요청 전에 보여줄 내용 (run.js confirmPlan)</summary>
+    public class SpendPlan
+    {
+        public string Reason;
+        public int Credits;
+        public int? Balance;
+        public List<string> Stages = new();
+
+        public override string ToString() =>
+            $"{Reason}\n단계: {string.Join(" → ", Stages)}\n예상 {Credits}크레딧 (잔액 {Balance?.ToString() ?? "?"})\n실패한 작업은 환불됨. server_error/timeout/service_unavailable은 같은 요청으로 1회 자동 재시도.";
+    }
+
+    public class PipelineOptions
+    {
+        /// <summary>job 위치: {BaseDir}/dogs/{id}/. 기본 persistentDataPath</summary>
+        public string BaseDir;
+        /// <summary>시작·다시 만들기 전 필요한 잔액 (1마리 47)</summary>
+        public int MinBalance = MeshyDefaults.R2TotalCost;
+        public int MaxPhotos = 3;
+        public string ImageModel = MeshyDefaults.ImageModel;
+        public int DownloadAttempts = 3;
+        public float DownloadBackoffSec = 2f;
+        /// <summary>POST 응답이 없을 때: 보낸 시각 −DedupLeadSec ~ +DedupWindowSec 안에 만들어진 같은 종류 작업을 찾음</summary>
+        public int DedupWindowSec = 120;
+        public int DedupLeadSec = 10;
+        public int ListPageSize = 20;
+        /// <summary>유료 요청 전 확인. null이면 묻지 않음 (가짜 클라이언트, 앱 UI가 이미 확인한 경우)</summary>
+        public Func<SpendPlan, Task<bool>> ConfirmSpend;
+
+        public PipelineOptions() => BaseDir = Application.persistentDataPath;
+    }
+
+    public class DogCreationPipeline
+    {
+        public const string ModeReuse = "reuse";
+        public const string ModePoll = "poll";
+        public const string ModeNew = "new";
+
+        // 진행률 비중 (automation-plan.md 3장). 리깅용 이미지는 별도 화면(Preview)
+        static readonly Dictionary<string, (PipelinePhase phase, float lo, float hi, string msg)> Weights = new()
+        {
+            [StageNames.ImageToImage] = (PipelinePhase.Preview, 10, 95, "리깅용 이미지 만드는 중"),
+            [StageNames.MultiImageTo3D] = (PipelinePhase.Build, 0, 55, "모양 만드는 중"),
+            [StageNames.Remesh] = (PipelinePhase.Build, 55, 80, "다듬는 중"),
+            [StageNames.RigCheck] = (PipelinePhase.Build, 80, 83, "뼈대 넣는 중"),
+            [StageNames.Rig] = (PipelinePhase.Build, 83, 95, "뼈대 넣는 중"),
+        };
+
+        readonly IMeshyClient client;
+        readonly PipelineOptions opt;
+
+        public event Action<PipelineProgress> Progress;
+        /// <summary>job.json을 저장할 때마다 (UI 갱신용)</summary>
+        public event Action<DogCreationJob> JobChanged;
+        public DogCreationJob CurrentJob { get; private set; }
+        public PipelineProgress LastProgress { get; private set; }
+
+        class RunContext
+        {
+            public bool Broken;         // 앞 단계를 새로 요청했으면 뒤 단계도 새로 요청
+            public bool SpendApproved;  // 이번 실행에서 유료 요청 확인을 받았음
+        }
+
+        public DogCreationPipeline(IMeshyClient client, PipelineOptions options = null)
+        {
+            this.client = client ?? throw new ArgumentNullException(nameof(client));
+            opt = options ?? new PipelineOptions();
+        }
+
+        public static int StageCost(DogCreationJob job, string stage) => stage switch
+        {
+            StageNames.ImageToImage => MeshyDefaults.ImageToImageCost(job?.ImageModel ?? MeshyDefaults.ImageModel),
+            StageNames.MultiImageTo3D => MeshyDefaults.MultiImageTo3DCost,
+            StageNames.Remesh => MeshyDefaults.RemeshCost,
+            StageNames.RigCheck => MeshyDefaults.RigCheckCost,
+            StageNames.Rig => MeshyDefaults.RigCost,
+            _ => 0,
+        };
+
+        static readonly string[] BuildStages = StageNames.All.Skip(1).ToArray();
+
+        // =====================================================================
+        // 공개 API
+        // =====================================================================
+
+        /// <summary>새 job: 잔액 확인(47) → 사진 전처리 → image-to-image → 확인 대기에서 반환</summary>
+        public async Task<DogCreationJob> StartAsync(IReadOnlyList<string> photoPaths, float heightMeters, CancellationToken ct = default)
+        {
+            if (photoPaths == null || photoPaths.Count < 1 || photoPaths.Count > opt.MaxPhotos)
+                throw new ArgumentException($"사진은 1~{opt.MaxPhotos}장 (현재 {photoPaths?.Count ?? 0}장)");
+            foreach (var p in photoPaths)
+            {
+                if (!File.Exists(p)) throw new FileNotFoundException($"사진 없음: {p}");
+                if (!PhotoPreprocessor.IsSupported(p)) throw new ArgumentException($"지원하지 않는 형식: {Path.GetFileName(p)} (jpg, jpeg, png만 받음)");
+            }
+            if (heightMeters <= 0) throw new ArgumentException($"height_meters는 0보다 커야 함 ({heightMeters})");
+
+            var balance = await CheckBalance("시작", ct);
+            var total = MeshyDefaults.ImageToImageCost(opt.ImageModel) + BuildStages.Sum(s => StageCost(null, s));
+            if (!await AskSpend("새 강아지 만들기 (전체 예상, 이미지 확인 후 3D부터 진행)", total, balance, StageNames.All))
+                throw new MeshyException(MeshyErrorKind.Canceled, "유료 요청을 보내지 않음 (확인 창에서 취소)");
+
+            var job = DogCreationJob.Create(opt.BaseDir);
+            job.HeightMeters = heightMeters;
+            job.PhotoCount = photoPaths.Count;
+            job.ImageModel = opt.ImageModel;
+            CurrentJob = job;
+            Save(job);
+            Debug.Log($"[Pipeline] 새 job {job.DogId} ({job.Dir}), 사진 {photoPaths.Count}장, height_meters {heightMeters}");
+
+            await Guard(job, async () =>
+            {
+                Directory.CreateDirectory(job.InputDir);
+                for (int i = 0; i < photoPaths.Count; i++)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    Report(PipelinePhase.Preview, 10f * i / photoPaths.Count, null, $"사진 준비 중 ({i + 1}/{photoPaths.Count})");
+                    var r = PhotoPreprocessor.FromFile(photoPaths[i]);
+                    Debug.Log($"[Pipeline] 전처리 {r}");
+                    File.WriteAllBytes(Path.Combine(job.InputDir, $"photo_{i + 1}.jpg"), DataUriBytes(r.DataUri));
+                }
+                await RunCore(job, new RunContext { SpendApproved = true }, ct);
+            }, ct);
+            return job;
+        }
+
+        /// <summary>이어하기. 어떤 상태든 다음 정지점(확인 대기, 완료, 실패, 중지)까지 진행. 확인 대기 중이면 POST 없이 그대로 멈춤.</summary>
+        public async Task RunAsync(DogCreationJob job, CancellationToken ct = default)
+        {
+            CurrentJob = job;
+            if (job.State == JobState.Done && File.Exists(job.ModelFile))
+            {
+                Report(PipelinePhase.Build, 100, null, "완료");
+                return;
+            }
+            await Guard(job, () => RunCore(job, new RunContext(), ct), ct);
+        }
+
+        /// <summary>"진행": 확인한 이미지로 3D 생성부터 끝까지</summary>
+        public async Task ConfirmAsync(DogCreationJob job, CancellationToken ct = default)
+        {
+            if (job.State != JobState.AwaitingConfirm)
+                throw new InvalidOperationException($"확인 대기 상태가 아님 ({job.State})");
+            CurrentJob = job;
+            if (opt.ConfirmSpend != null)
+            {
+                int? balance = null;
+                try { balance = (await client.GetBalance(ct)).Balance; }
+                catch (MeshyException e) { Debug.LogWarning($"[Pipeline] 잔액 확인 실패: {e.Message}"); }
+                if (!await AskSpend("진행: 3D 생성 → 리메시 → 리깅", BuildStages.Sum(s => StageCost(job, s)), balance, BuildStages))
+                    return; // 확인 대기 그대로
+            }
+            job.Confirmed = true;
+            Save(job);
+            await Guard(job, () => RunCore(job, new RunContext { SpendApproved = true }, ct), ct);
+        }
+
+        /// <summary>"다시 만들기": 리깅용 이미지를 새로 만들고 다시 확인 대기 (+6크레딧)</summary>
+        public async Task RegenerateAsync(DogCreationJob job, CancellationToken ct = default)
+        {
+            if (job.State == JobState.Done)
+                throw new InvalidOperationException("이미 완료된 job. 새로 시작하세요");
+            CurrentJob = job;
+            var balance = await CheckBalance("다시 만들기", ct);
+            if (!await AskSpend("다시 만들기: 리깅용 이미지", StageCost(job, StageNames.ImageToImage), balance, new[] { StageNames.ImageToImage }))
+                return;
+            ClearStages(job, StageNames.All);
+            Save(job);
+            Debug.Log($"[Pipeline] {job.DogId} 리깅용 이미지 다시 만들기");
+            await Guard(job, () => RunCore(job, new RunContext { SpendApproved = true }, ct), ct);
+        }
+
+        // =====================================================================
+        // 단계 진행
+        // =====================================================================
+
+        async Task RunCore(DogCreationJob job, RunContext ctx, CancellationToken ct)
+        {
+            if (job.InputPhotos().Length == 0)
+                throw new InvalidOperationException("전처리한 사진(input/)이 없음. 새로 시작하세요");
+            job.State = JobState.Running;
+            job.LastError = null;
+            Save(job);
+
+            // ---- 확인 전: 리깅용 이미지 ----
+            var i2i = await EnsureStage(job, ctx, StageNames.ImageToImage, ct);
+            await DownloadPreviews(job, i2i, ct);
+            if (!job.Confirmed)
+            {
+                job.State = JobState.AwaitingConfirm;
+                Save(job);
+                Report(PipelinePhase.Preview, 100, StageNames.ImageToImage, "리깅용 이미지 확인 대기");
+                Debug.Log($"[Pipeline] {job.DogId} 확인 대기: {string.Join(", ", job.PreviewImages)}");
+                return;
+            }
+
+            // ---- 확인 후 ----
+            await EnsureStage(job, ctx, StageNames.MultiImageTo3D, ct);
+            var remesh = await EnsureStage(job, ctx, StageNames.Remesh, ct);
+            var check = await EnsureStage(job, ctx, StageNames.RigCheck, ct);
+            var co = check.Output;
+            job.Riggable = co?.Riggable;
+            job.RigReasons = co?.Reasons?.Select(r => r.Code).ToList();
+            Save(job);
+            Debug.Log($"[Pipeline] riggable={co?.Riggable} animation_type={co?.AnimationType} reasons=[{string.Join(", ", job.RigReasons ?? new List<string>())}]");
+
+            if (co?.Riggable != true)
+            {
+                // 리깅 5크레딧을 쓰지 않음. 리메시 GLB는 Blender 예비 경로용으로 보관
+                await DownloadRemesh(job, remesh, ct);
+                job.State = JobState.NotRiggable;
+                job.LastError = new JobError
+                {
+                    Kind = nameof(MeshyErrorKind.NotRiggable),
+                    Message = $"리깅 불가: reasons [{string.Join(", ", job.RigReasons ?? new List<string>())}]",
+                    Hint = "서 있고 다리가 떨어져 보이는 이미지로 다시 만들기 (remesh.glb는 보관됨)",
+                };
+                Save(job);
+                Report(PipelinePhase.Build, 83, StageNames.RigCheck, "리깅 불가");
+                return;
+            }
+            if (co.AnimationType != null && co.AnimationType != "quadruped")
+                Debug.LogWarning($"[Pipeline] animation_type이 {co.AnimationType}. 그래도 quadruped로 리깅 진행");
+
+            MeshyTask rig;
+            try
+            {
+                rig = await EnsureStage(job, ctx, StageNames.Rig, ct);
+            }
+            catch (MeshyException e) when (e.Kind == MeshyErrorKind.PoseFailed)
+            {
+                // 422: 과금 없음. 리메시 GLB를 보관 (Blender 예비 경로)
+                try { await DownloadRemesh(job, remesh, ct); }
+                catch (DownloadException de) { Debug.LogWarning($"[Pipeline] remesh.glb 보관 실패: {de.Message}"); }
+                throw;
+            }
+
+            Report(PipelinePhase.Build, 95, null, "받는 중");
+            await DownloadResult(job, DogCreationJob.ModelFileName, rig.Id, rig.Output?.BasicAnimations?.WalkingGlbUrl,
+                t => t.Output?.BasicAnimations?.WalkingGlbUrl, ct);
+            job.ModelPath = DogCreationJob.ModelFileName;
+            job.State = JobState.Done;
+            job.LastError = null;
+            Save(job);
+            Report(PipelinePhase.Build, 100, null, "완료");
+            Debug.Log($"[Pipeline] {job.DogId} 완료: {job.ModelFile}");
+        }
+
+        /// <summary>run.js makePlan + runStage: 재사용 / 이어서 폴링 / 새로 요청, 그리고 1회 자동 재시도</summary>
+        async Task<MeshyTask> EnsureStage(DogCreationJob job, RunContext ctx, string name, CancellationToken ct)
+        {
+            var (phase, lo, hi, msg) = Weights[name];
+            Report(phase, lo, name, msg);
+            var rec = job.Stage(name);
+            MeshyTask task = null;
+            string mode = ModeNew, note = null;
+
+            if (!ctx.Broken)
+            {
+                if (rec.TaskId != null)
+                {
+                    try { task = (await client.GetTask(rec.TaskId, ct)).Task; }
+                    catch (MeshyException e) when (e.Kind == MeshyErrorKind.Expired) { note = $"이전 {rec.TaskId}: 404"; }
+                    if (task != null)
+                    {
+                        var expired = task.IsExpired(DateTimeOffset.UtcNow);
+                        if (task.Status == MeshyTaskStatus.Succeeded && !expired) mode = ModeReuse;
+                        else if (!task.IsTerminal) mode = ModePoll;
+                        else note = $"이전 {rec.TaskId}: {task.StatusRaw}{(expired ? " (만료)" : "")}";
+                    }
+                }
+                else if (rec.Status is StageStatus.Creating or StageStatus.NoResponse && rec.PostSentUtcMs is { } sent)
+                {
+                    // 앱이 POST 도중 꺼졌거나 응답을 못 받음: 작업이 이미 만들어졌는지 목록에서 먼저 확인
+                    Debug.LogWarning($"[Pipeline] {name}: 이전 요청({rec.Status})의 응답이 없었음 → 작업 목록 확인");
+                    var found = await FindPossiblyCreated(job, name, sent, ct);
+                    if (found != null)
+                    {
+                        Adopt(job, rec, found);
+                        mode = ModePoll;
+                    }
+                    else note = "목록에 없음";
+                }
+            }
+
+            if (mode == ModeNew)
+            {
+                ClearStages(job, StageNames.All.SkipWhile(s => s != name));
+                rec = job.Stage(name);
+            }
+            rec.Mode = mode;
+            Save(job);
+            Debug.Log($"[Pipeline] {name}: {ModeText(mode)}{(rec.TaskId != null ? " " + rec.TaskId : "")}{(note != null ? $" ({note})" : "")}");
+
+            if (mode == ModeNew) task = await CreateAndPoll(job, ctx, name, null, ct);
+            else if (mode == ModePoll) task = await Poll(job, name, rec.TaskId, 0, ct);
+            else
+            {
+                UpdateRecord(rec, task);
+                Save(job);
+            }
+
+            // FAILED가 server_error/timeout/service_unavailable이면 같은 요청으로 1회 다시 생성
+            if (task.IsRetryableFailure && rec.RetryCount == 0)
+            {
+                Debug.LogWarning($"[Pipeline] {name} {task.TaskError} → 같은 요청으로 1회 자동 재시도");
+                task = await CreateAndPoll(job, ctx, name, task.Id, ct);
+            }
+
+            if (task.Status != MeshyTaskStatus.Succeeded)
+                throw MeshyErrorClassifier.FromTask(task)
+                      ?? new MeshyException(MeshyErrorKind.TaskFailed, $"{name} {task.StatusRaw}", task: task);
+
+            Report(phase, hi, name, msg);
+            return task;
+        }
+
+        async Task<MeshyTask> CreateAndPoll(DogCreationJob job, RunContext ctx, string name, string retryOf, CancellationToken ct)
+        {
+            await EnsureSpend(job, ctx, name, ct);
+            var body = BuildRequest(job, name);
+            // 이 단계를 새로 만들면 뒤 단계 결과는 입력이 달라져 쓸 수 없음
+            ctx.Broken = true;
+            ClearStages(job, StageNames.All.SkipWhile(s => s != name).Skip(1));
+            var rec = job.Stage(name);
+            if (retryOf != null)
+            {
+                rec.RetryCount++;
+                rec.RetryOf = retryOf;
+                rec.Mode = ModeNew;
+            }
+            var (id, firstWait) = await Post(job, rec, name, body, ct);
+            return await Poll(job, name, id, firstWait, ct);
+        }
+
+        /// <summary>POST. 응답을 못 받으면(PossiblyCreated) 목록에서 먼저 찾고, 없을 때만 1회 다시 보냄.</summary>
+        async Task<(string id, int firstWait)> Post(DogCreationJob job, StageRecord rec, string name, object body, CancellationToken ct)
+        {
+            var (phase, lo, _, _) = Weights[name];
+            for (int send = 1; ; send++)
+            {
+                // 보내기 전에 저장: 응답 전에 앱이 꺼져도 재개 때 목록 확인을 거침
+                rec.TaskId = null;
+                rec.Status = StageStatus.Creating;
+                rec.PostSentUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                rec.Progress = 0;
+                rec.Error = null;
+                Save(job);
+                Report(phase, lo, name, "요청 보내는 중");
+                try
+                {
+                    var r = await CreateCall(name, body, ct);
+                    rec.TaskId = r.TaskId;
+                    rec.Status = StageStatus.Created;
+                    job.History.Add(r.TaskId);
+                    Save(job);
+                    Debug.Log($"[Pipeline] {name} task id: {r.TaskId}{(rec.RetryOf != null ? $" (재시도, 이전 {rec.RetryOf})" : "")}");
+                    return (r.TaskId, r.RetryAfterSec ?? MeshyDefaults.DefaultPollSec);
+                }
+                catch (MeshyException e) when (e.PossiblyCreated)
+                {
+                    rec.Status = StageStatus.NoResponse;
+                    rec.Error = e.Message;
+                    Save(job);
+                    Debug.LogWarning($"[Pipeline] {name} POST 응답 없음 → 작업 목록에서 같은 종류의 최근 작업 확인");
+                    // 목록 조회가 실패하면 예외로 멈춤(Paused). 재개 때 다시 확인하므로 확인 없이 다시 보내지 않음.
+                    var found = await FindPossiblyCreated(job, name, rec.PostSentUtcMs.Value, ct);
+                    if (found != null)
+                    {
+                        Adopt(job, rec, found);
+                        return (found.Id, 0);
+                    }
+                    if (send >= 2) throw;
+                    Debug.LogWarning($"[Pipeline] {name} 목록에 없음 → 다시 보냄");
+                }
+                catch (MeshyException e)
+                {
+                    // 402, 422, 400 등: 작업이 만들어지지 않음
+                    rec.Status = "CREATE_ERROR";
+                    rec.Error = e.Message;
+                    Save(job);
+                    throw;
+                }
+            }
+        }
+
+        /// <summary>POST를 보낸 시각 기준 [−DedupLeadSec, +DedupWindowSec] 안에 만들어진 같은 종류의 작업 중 이 job이 모르는 것</summary>
+        async Task<MeshyTask> FindPossiblyCreated(DogCreationJob job, string name, long sentUtcMs, CancellationToken ct)
+        {
+            // type 필터 값이 단계마다 확실하지 않아 전체 목록을 받아 task.type으로 맞춤
+            var list = await client.ListTasks(null, opt.ListPageSize, ct);
+            var lo = sentUtcMs - opt.DedupLeadSec * 1000L;
+            var hi = sentUtcMs + opt.DedupWindowSec * 1000L;
+            var candidates = list.Tasks
+                .Where(t => !string.IsNullOrEmpty(t.Id) && TypeMatches(name, t.Type) && !job.History.Contains(t.Id))
+                .Select(t => (task: t, ms: MeshyTask.ToTime(t.CreatedAt)?.ToUnixTimeMilliseconds()))
+                .Where(x => x.ms is { } ms && ms >= lo && ms <= hi)
+                .OrderBy(x => x.ms)
+                .Select(x => x.task)
+                .ToList();
+            if (candidates.Count > 1)
+                Debug.LogWarning($"[Pipeline] {name} 후보 {candidates.Count}개: {string.Join(", ", candidates.Select(c => c.Id))}. 가장 이른 것을 씀");
+            Debug.Log(candidates.Count > 0
+                ? $"[Pipeline] {name} 목록에서 찾음: {candidates[0].Id} ({candidates[0].StatusRaw}). 다시 보내지 않음"
+                : $"[Pipeline] {name} 목록에 해당 작업 없음 (목록 {list.Tasks.Count}개 확인)");
+            return candidates.FirstOrDefault();
+        }
+
+        static bool TypeMatches(string stage, string type) => stage switch
+        {
+            StageNames.RigCheck => type is "rig-check" or "rigging-check" or "rigging/check",
+            StageNames.Rig => type is "rig" or "rigging",
+            _ => type == stage,
+        };
+
+        void Adopt(DogCreationJob job, StageRecord rec, MeshyTask found)
+        {
+            rec.TaskId = found.Id;
+            rec.Status = found.StatusRaw;
+            if (!job.History.Contains(found.Id)) job.History.Add(found.Id);
+            Save(job);
+        }
+
+        async Task<MeshyTask> Poll(DogCreationJob job, string name, string taskId, int firstWait, CancellationToken ct)
+        {
+            var (phase, lo, hi, msg) = Weights[name];
+            var rec = job.Stage(name);
+            string lastStatus = null;
+            int lastProgress = -1;
+            var progress = new SyncProgress<MeshyTask>(t =>
+            {
+                UpdateRecord(rec, t);
+                var p = t.Progress ?? 0;
+                // 상태가 바뀌거나 진행률이 10 이상 움직일 때만 저장 (재개에 필요한 건 작업 id와 상태)
+                if (t.StatusRaw != lastStatus || Math.Abs(p - lastProgress) >= 10)
+                {
+                    Save(job);
+                    lastStatus = t.StatusRaw;
+                    lastProgress = p;
+                }
+                Report(phase, lo + (hi - lo) * Mathf.Clamp(p, 0, 100) / 100f, name, msg,
+                    t.Status == MeshyTaskStatus.Pending ? t.PrecedingTasks ?? 0 : 0);
+            });
+            var task = await MeshyTaskPoller.PollUntilTerminal(client, taskId, firstWait, progress, ct);
+            UpdateRecord(rec, task);
+            Save(job);
+            Debug.Log($"[Pipeline] {name} {taskId} → {task.StatusRaw}, credits {task.ConsumedCredits?.ToString() ?? "-"}");
+            return task;
+        }
+
+        static void UpdateRecord(StageRecord rec, MeshyTask t)
+        {
+            rec.Status = t.StatusRaw;
+            if (t.Progress.HasValue) rec.Progress = t.Progress.Value;
+            rec.ConsumedCredits = t.ConsumedCredits;
+            rec.ExpiresAt = t.ExpiresAt;
+            rec.Error = t.Status == MeshyTaskStatus.Failed ? t.TaskError?.ToString() : null;
+        }
+
+        /// <summary>이어하기 등에서 확인 없이 새 유료 요청이 생길 때 한 번 묻기</summary>
+        async Task EnsureSpend(DogCreationJob job, RunContext ctx, string name, CancellationToken ct)
+        {
+            if (ctx.SpendApproved || opt.ConfirmSpend == null)
+            {
+                ctx.SpendApproved = true;
+                return;
+            }
+            var stages = job.Confirmed ? StageNames.All.SkipWhile(s => s != name).ToArray() : new[] { name };
+            int? balance = null;
+            try { balance = (await client.GetBalance(ct)).Balance; }
+            catch (MeshyException e) { Debug.LogWarning($"[Pipeline] 잔액 확인 실패: {e.Message}"); }
+            if (!await AskSpend($"이어하기: {name}부터 새로 요청", stages.Sum(s => StageCost(job, s)), balance, stages))
+                throw new MeshyException(MeshyErrorKind.Canceled, "유료 요청을 보내지 않음 (확인 창에서 취소)");
+            ctx.SpendApproved = true;
+        }
+
+        object BuildRequest(DogCreationJob job, string name)
+        {
+            switch (name)
+            {
+                case StageNames.ImageToImage:
+                    var req = new ImageToImageRequest { AiModel = job.ImageModel };
+                    foreach (var p in job.InputPhotos())
+                        req.ReferenceImageUrls.Add("data:image/jpeg;base64," + Convert.ToBase64String(File.ReadAllBytes(p)));
+                    if (req.ReferenceImageUrls.Count == 0) throw new InvalidOperationException("전처리한 사진이 없음");
+                    return req;
+                case StageNames.MultiImageTo3D:
+                    return new MultiImageTo3DRequest { InputTaskId = RequireTaskId(job, StageNames.ImageToImage) };
+                case StageNames.Remesh:
+                    return new RemeshRequest { InputTaskId = RequireTaskId(job, StageNames.MultiImageTo3D) };
+                case StageNames.RigCheck:
+                    return new RigCheckRequest { InputTaskId = RequireTaskId(job, StageNames.Remesh) };
+                case StageNames.Rig:
+                    return new RigRequest { InputTaskId = RequireTaskId(job, StageNames.Remesh), HeightMeters = job.HeightMeters };
+                default:
+                    throw new ArgumentException(name);
+            }
+        }
+
+        static string RequireTaskId(DogCreationJob job, string stage) =>
+            job.Stage(stage).TaskId ?? throw new InvalidOperationException($"{stage} 작업 id 없음");
+
+        Task<MeshyCreateResult> CreateCall(string name, object body, CancellationToken ct) => name switch
+        {
+            StageNames.ImageToImage => client.CreateImageToImage((ImageToImageRequest)body, ct),
+            StageNames.MultiImageTo3D => client.CreateMultiImageTo3D((MultiImageTo3DRequest)body, ct),
+            StageNames.Remesh => client.CreateRemesh((RemeshRequest)body, ct),
+            StageNames.RigCheck => client.CreateRigCheck((RigCheckRequest)body, ct),
+            StageNames.Rig => client.CreateRig((RigRequest)body, ct),
+            _ => throw new ArgumentException(name),
+        };
+
+        /// <summary>단계 기록을 비움. history에는 남김. image-to-image를 비우면 확인도 다시 받아야 함.</summary>
+        static void ClearStages(DogCreationJob job, IEnumerable<string> stages)
+        {
+            foreach (var s in stages.ToList())
+            {
+                job.Stages[s] = new StageRecord();
+                if (s == StageNames.ImageToImage)
+                {
+                    job.PreviewImages.Clear();
+                    job.Confirmed = false;
+                }
+                if (s == StageNames.RigCheck)
+                {
+                    job.Riggable = null;
+                    job.RigReasons = null;
+                }
+            }
+        }
+
+        // =====================================================================
+        // 다운로드
+        // =====================================================================
+
+        async Task DownloadPreviews(DogCreationJob job, MeshyTask i2i, CancellationToken ct)
+        {
+            var urls = i2i.Output?.ImageUrls;
+            if (urls == null || urls.Count == 0)
+                throw new DownloadException($"image-to-image {i2i.Id} 결과에 image_urls 없음");
+            var rels = new List<string>();
+            for (int i = 0; i < urls.Count; i++)
+            {
+                int idx = i;
+                var rel = $"preview/view_{i + 1}{UrlExt(urls[i], ".png")}";
+                await DownloadResult(job, rel, i2i.Id, urls[i], t => t.Output?.ImageUrls?.ElementAtOrDefault(idx), ct);
+                rels.Add(rel);
+                Report(PipelinePhase.Preview, 95 + 5f * (i + 1) / urls.Count, StageNames.ImageToImage, "이미지 받는 중");
+            }
+            job.PreviewImages = rels;
+            Save(job);
+        }
+
+        Task DownloadRemesh(DogCreationJob job, MeshyTask remesh, CancellationToken ct)
+        {
+            job.RemeshPath = DogCreationJob.RemeshFileName;
+            return DownloadResult(job, DogCreationJob.RemeshFileName, remesh.Id, remesh.Output?.ModelUrls?.Glb,
+                t => t.Output?.ModelUrls?.Glb, ct);
+        }
+
+        /// <summary>.part로 받은 뒤 이름 변경, 3회. 재시도 때는 GET /tasks/{id}로 새 URL. 같은 작업에서 이미 받은 파일이면 건너뜀.</summary>
+        async Task DownloadResult(DogCreationJob job, string rel, string taskId, string firstUrl, Func<MeshyTask, string> pick, CancellationToken ct)
+        {
+            var full = Path.Combine(job.Dir, rel);
+            if (job.Downloads.TryGetValue(rel, out var from) && from == taskId && File.Exists(full))
+            {
+                Debug.Log($"[Pipeline] 있음: {rel}");
+                return;
+            }
+            await GlbDownloader.DownloadAsync(firstUrl, async c => pick((await client.GetTask(taskId, c)).Task), full,
+                opt.DownloadAttempts, opt.DownloadBackoffSec, ct);
+            job.Downloads[rel] = taskId;
+            Save(job);
+        }
+
+        static string UrlExt(string url, string fallback)
+        {
+            try
+            {
+                var e = Path.GetExtension(new Uri(url).AbsolutePath);
+                return string.IsNullOrEmpty(e) ? fallback : e.ToLowerInvariant();
+            }
+            catch { return fallback; }
+        }
+
+        // =====================================================================
+        // 공통
+        // =====================================================================
+
+        /// <summary>예외를 job 상태로 남기고 다시 던짐. 중지·네트워크·402는 Paused(이어하기), 작업 실패·422·다운로드 실패는 Failed.</summary>
+        async Task Guard(DogCreationJob job, Func<Task> body, CancellationToken ct)
+        {
+            try
+            {
+                await body();
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                SetError(job, JobState.Paused, nameof(MeshyErrorKind.Canceled), "중지됨", "이어하기로 계속 (Meshy 서버 작업은 계속 진행되고 재사용됨)");
+                throw;
+            }
+            catch (MeshyException e)
+            {
+                var state = e.Kind is MeshyErrorKind.TaskFailed or MeshyErrorKind.PoseFailed or MeshyErrorKind.BadRequest
+                    ? JobState.Failed : JobState.Paused;
+                SetError(job, state, e.Kind.ToString(), e.Message, e.Hint);
+                throw;
+            }
+            catch (DownloadException e)
+            {
+                SetError(job, JobState.Failed, "Download", e.Message, "이어하기로 다시 받기 (완료된 작업은 재사용, URL은 GET으로 새로 받음)");
+                throw;
+            }
+            catch (Exception e)
+            {
+                SetError(job, JobState.Failed, e.GetType().Name, e.Message, null);
+                throw;
+            }
+        }
+
+        void SetError(DogCreationJob job, JobState state, string kind, string message, string hint)
+        {
+            job.State = state;
+            job.LastError = new JobError { Kind = kind, Message = message, Hint = hint };
+            Save(job);
+            Debug.LogWarning($"[Pipeline] {job.DogId} {state}: {job.LastError}");
+        }
+
+        async Task<int> CheckBalance(string what, CancellationToken ct)
+        {
+            var b = (await client.GetBalance(ct)).Balance;
+            if (b < opt.MinBalance)
+                throw new MeshyException(MeshyErrorKind.Credits, $"{what}: 잔액 {b} < 필요 {opt.MinBalance}크레딧");
+            return b;
+        }
+
+        async Task<bool> AskSpend(string reason, int credits, int? balance, IEnumerable<string> stages)
+        {
+            if (opt.ConfirmSpend == null) return true;
+            var ok = await opt.ConfirmSpend(new SpendPlan { Reason = reason, Credits = credits, Balance = balance, Stages = stages.ToList() });
+            if (!ok) Debug.Log("[Pipeline] 확인 창에서 취소. 유료 요청을 보내지 않았음");
+            return ok;
+        }
+
+        void Save(DogCreationJob job)
+        {
+            job.Save();
+            JobChanged?.Invoke(job);
+        }
+
+        void Report(PipelinePhase phase, float percent, string stage, string message, int queue = 0)
+        {
+            LastProgress = new PipelineProgress { Phase = phase, Percent = percent, Stage = stage, Message = message, QueuePosition = queue };
+            Progress?.Invoke(LastProgress);
+        }
+
+        static string ModeText(string mode) => mode switch
+        {
+            ModeReuse => "재사용",
+            ModePoll => "이어서 폴링",
+            _ => "새로 요청",
+        };
+
+        static byte[] DataUriBytes(string dataUri) => Convert.FromBase64String(dataUri.Substring(dataUri.IndexOf(',') + 1));
+
+        /// <summary>Progress&lt;T&gt;는 콜백을 나중에 실행해 폴링이 끝난 뒤 옛 진행률이 올 수 있어 바로 실행하는 구현을 씀</summary>
+        sealed class SyncProgress<T> : IProgress<T>
+        {
+            readonly Action<T> action;
+            public SyncProgress(Action<T> action) => this.action = action;
+            public void Report(T value) => action(value);
+        }
+    }
+}

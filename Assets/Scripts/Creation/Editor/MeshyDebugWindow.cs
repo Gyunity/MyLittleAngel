@@ -9,6 +9,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using MyLittleAngel.Creation.Meshy;
+using MyLittleAngel.Creation.Pipeline;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
@@ -17,7 +18,7 @@ using UnityEngine.Networking;
 
 namespace MyLittleAngel.Creation.EditorTools
 {
-    public class MeshyDebugWindow : EditorWindow
+    public partial class MeshyDebugWindow : EditorWindow
     {
         static string ProjectRoot => Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
         static string HistoryPath => Path.Combine(ProjectRoot, "Library", "MeshyDebug", "history.json");
@@ -80,9 +81,14 @@ namespace MyLittleAngel.Creation.EditorTools
             history = LoadHistory();
             RefreshKeyStatus();
             logTasks = LoadRunLogTasks();
+            RefreshJobs();
         }
 
-        void OnDisable() => cts?.Cancel();
+        void OnDisable()
+        {
+            cts?.Cancel();
+            ClearPreviewTextures();
+        }
 
         IMeshyClient Client => new MeshyDirectClient(useOverrideKey ? overrideKeys : devKeys);
 
@@ -171,6 +177,8 @@ namespace MyLittleAngel.Creation.EditorTools
                     "rigging", MeshyDefaults.RigCost,
                     (c, id, ct) => c.CreateRig(new RigRequest { InputTaskId = id, HeightMeters = rigHeight }, ct));
             }
+
+            DrawPipeline();
 
             // 진행·취소
             Section("결과");
