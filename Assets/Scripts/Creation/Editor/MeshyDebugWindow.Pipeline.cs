@@ -1,6 +1,7 @@
-// 4일차: Meshy Debug 창의 "파이프라인 시험" 칸.
-// 가짜: FakeMeshyClient (크레딧 없음, 서버 상태는 Temp/MeshyFake/state.json, job은 Temp/MeshyFakeDogs/dogs/{id}/)
+// Meshy Debug 창의 [파이프라인 (실제)] 탭과 [가짜 시험] 탭.
 // 실제: MeshyDirectClient (유료). 시작 47, 진행 41, 다시 만들기 6크레딧을 확인 창으로 묻고, job은 persistentDataPath/dogs/{id}/
+// 가짜: FakeMeshyClient (크레딧 없음, 서버 상태는 Temp/MeshyFake/state.json, job은 Temp/MeshyFakeDogs/dogs/{id}/)
+// 두 탭은 파이프라인·job 상태를 따로 가짐 (탭을 바꿔도 보던 job이 남음).
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -34,45 +35,55 @@ namespace MyLittleAngel.Creation.EditorTools
             "walking URL 계속 깨짐",
         };
 
-        // 상태 (도메인 리로드 때 사라짐 = 앱 재시작. 이어하기 목록에서 다시 불러옴)
-        bool pipeFake = true;
+        /// <summary>탭 하나의 파이프라인 상태 (도메인 리로드 때 사라짐 = 앱 재시작. 이어하기 목록에서 다시 불러옴)</summary>
+        class PipeSlot
+        {
+            public readonly bool Fake;
+            public DogCreationPipeline Pipeline;
+            public DogCreationJob Job;
+            public PipelineProgress Progress;
+            public bool HasProgress;
+            public List<DogCreationJob> Jobs = new();
+            public int Pick;
+            public PipeSlot(bool fake) => Fake = fake;
+        }
+
+        readonly PipeSlot realSlot = new(false);
+        readonly PipeSlot fakeSlot = new(true);
+
         FakeMeshyClient fake;
         float fakeSeconds = 5f;
         int fakeBalance = 977;
         int injectIdx;
         int expireStageIdx;
-        DogCreationPipeline pipeline;
-        DogCreationJob job;
-        PipelineProgress pipeProgress;
-        bool hasPipeProgress;
-        List<DogCreationJob> jobList = new();
-        int jobPick;
         string pipeCheckLine;
+        int pipePromptIdx = MeshyDefaults.PromptIndex(MeshyDefaults.DefaultPromptVersion); // 새 job 프롬프트 (리깅용만)
         Texture2D[] previewTex = Array.Empty<Texture2D>();
         string previewKey;
 
         FakeMeshyClient Fake => fake ??= new FakeMeshyClient();
-        string PipeBaseDir => pipeFake ? FakeDogsBase : Application.persistentDataPath;
-        DogCreationPipeline Pipe => pipeline ??= NewPipeline();
+        static string BaseDir(PipeSlot s) => s.Fake ? FakeDogsBase : Application.persistentDataPath;
+        DogCreationPipeline Pipe(PipeSlot s) => s.Pipeline ??= NewPipeline(s);
 
-        DogCreationPipeline NewPipeline()
+        DogCreationPipeline NewPipeline(PipeSlot s)
         {
-            IMeshyClient c = pipeFake ? Fake : Client;
+            IMeshyClient c = s.Fake ? Fake : Client;
             var p = new DogCreationPipeline(c, new PipelineOptions
             {
-                BaseDir = PipeBaseDir,
-                ConfirmSpend = pipeFake ? null : ConfirmSpendDialog,
+                BaseDir = BaseDir(s),
+                PromptVersion = MeshyDefaults.R2Prompts[pipePromptIdx].Version,
+                ConfirmSpend = s.Fake ? null : ConfirmSpendDialog,
             });
             p.Progress += pr =>
             {
-                pipeProgress = pr;
-                hasPipeProgress = true;
-                statusLine = $"파이프라인: {pr}";
+                s.Progress = pr;
+                s.HasProgress = true;
+                statusLine = $"파이프라인{(s.Fake ? " (가짜)" : "")}: {pr}";
                 Repaint();
             };
             p.JobChanged += j =>
             {
-                job = j;
+                s.Job = j;
                 Repaint();
             };
             return p;
@@ -87,54 +98,70 @@ namespace MyLittleAngel.Creation.EditorTools
 
         void RefreshJobs()
         {
-            jobList = DogCreationJob.ListAll(PipeBaseDir);
-            jobPick = Mathf.Clamp(jobPick, 0, Math.Max(0, jobList.Count - 1));
+            foreach (var s in new[] { realSlot, fakeSlot })
+            {
+                s.Jobs = DogCreationJob.ListAll(BaseDir(s));
+                s.Pick = Mathf.Clamp(s.Pick, 0, Math.Max(0, s.Jobs.Count - 1));
+            }
         }
 
         // ---------------- GUI ----------------
-        void DrawPipeline()
+        void DrawFakeTab()
         {
-            Section("파이프라인 시험 (4일차, R2)");
+            Section("가짜 서버 (크레딧 없음)");
+            using (new EditorGUI.DisabledScope(busy))
+                DrawFakeControls();
+
+            DrawPipeline(fakeSlot);
+
+            Section("점검");
+            using (new EditorGUI.DisabledScope(busy))
+            {
+                using (new EditorGUILayout.HorizontalScope())
+                {
+                    if (GUILayout.Button("앱 재시작 흉내")) SimulateRestart();
+                    if (GUILayout.Button("전체 시나리오 점검 (21개)")) Run("가짜 시나리오 점검", DoFakeCheck);
+                }
+                EditorGUILayout.LabelField(pipeCheckLine ?? "", EditorStyles.miniLabel);
+            }
+        }
+
+        void DrawPipeline(PipeSlot s)
+        {
+            Section(s.Fake ? "파이프라인 (가짜)" : "파이프라인 (실제 Meshy, 유료)");
+            var job = s.Job;
 
             using (new EditorGUI.DisabledScope(busy))
             {
-                EditorGUI.BeginChangeCheck();
-                var pick = GUILayout.Toolbar(pipeFake ? 0 : 1, new[] { "가짜 (크레딧 없음)", "실제 Meshy (유료)" });
-                if (EditorGUI.EndChangeCheck())
-                {
-                    pipeFake = pick == 0;
-                    pipeline = null;
-                    job = null;
-                    hasPipeProgress = false;
-                    RefreshJobs();
-                }
+                if (!s.Fake)
+                    EditorGUILayout.HelpBox("실제 Meshy 호출: 시작 47, 진행 41, 다시 만들기 6크레딧. 유료 요청마다 확인 창이 뜸.\njob 위치: persistentDataPath/dogs/{id}/", MessageType.Warning);
 
-                if (pipeFake) DrawFakeControls();
-                else EditorGUILayout.HelpBox("실제 Meshy 호출: 시작 47, 진행 41, 다시 만들기 6크레딧. 유료 요청마다 확인 창이 뜸.\njob 위치: persistentDataPath/dogs/{id}/", MessageType.Warning);
-
-                EditorGUILayout.LabelField($"사진: 위 '생성' 칸의 목록 {photos.Count}장 사용 (1~3장), height_meters {rigHeight}", EditorStyles.miniLabel);
+                DrawPhotoList(3);
+                rigHeight = EditorGUILayout.FloatField("height_meters (전체 높이)", rigHeight);
+                pipePromptIdx = EditorGUILayout.Popup("프롬프트 (새 job)", pipePromptIdx, MeshyDefaults.R2Prompts.Select(p => p.Label).ToArray());
+                EditorGUILayout.LabelField("다시 만들기·이어하기는 job을 시작한 프롬프트를 그대로 씀", EditorStyles.miniLabel);
 
                 using (new EditorGUILayout.HorizontalScope())
                 {
                     using (new EditorGUI.DisabledScope(photos.Count < 1 || photos.Count > 3))
-                        if (GUILayout.Button("시작")) Run("파이프라인 시작", DoPipeStart);
+                        if (GUILayout.Button("시작")) Run("파이프라인 시작", () => DoPipeStart(s));
                     using (new EditorGUI.DisabledScope(job?.State != JobState.AwaitingConfirm))
-                        if (GUILayout.Button("진행")) Run("진행", () => Pipe.ConfirmAsync(job, cts.Token));
+                        if (GUILayout.Button("진행")) Run("진행", () => Pipe(s).ConfirmAsync(job, cts.Token));
                     using (new EditorGUI.DisabledScope(job == null || job.State == JobState.Done))
-                        if (GUILayout.Button("다시 만들기")) Run("다시 만들기", () => Pipe.RegenerateAsync(job, cts.Token));
+                        if (GUILayout.Button("다시 만들기")) Run("다시 만들기", () => Pipe(s).RegenerateAsync(job, cts.Token));
                     using (new EditorGUI.DisabledScope(job == null))
-                        if (GUILayout.Button("이어하기")) Run("이어하기", () => Pipe.RunAsync(job, cts.Token));
+                        if (GUILayout.Button("이어하기")) Run("이어하기", () => Pipe(s).RunAsync(job, cts.Token));
                 }
 
                 using (new EditorGUILayout.HorizontalScope())
                 {
-                    if (jobList.Count > 0)
+                    if (s.Jobs.Count > 0)
                     {
-                        jobPick = EditorGUILayout.Popup("job", jobPick, jobList.Select(j => $"{j.DogId}  {j.State}").ToArray());
+                        s.Pick = EditorGUILayout.Popup("job", s.Pick, s.Jobs.Select(j => $"{j.DogId}  {j.State}").ToArray());
                         if (GUILayout.Button("불러오기", GUILayout.Width(70)))
                         {
-                            job = DogCreationJob.Load(jobList[jobPick].Dir);
-                            hasPipeProgress = false;
+                            s.Job = DogCreationJob.Load(s.Jobs[s.Pick].Dir);
+                            s.HasProgress = false;
                         }
                     }
                     else EditorGUILayout.LabelField("저장된 job 없음");
@@ -143,12 +170,11 @@ namespace MyLittleAngel.Creation.EditorTools
 
                 using (new EditorGUILayout.HorizontalScope())
                 {
-                    if (GUILayout.Button("앱 재시작 흉내")) SimulateRestart();
                     using (new EditorGUI.DisabledScope(job == null))
-                        if (GUILayout.Button("폐기")) DiscardJob();
+                        if (GUILayout.Button("폐기")) DiscardJob(s);
                     if (GUILayout.Button("폴더 열기"))
                     {
-                        var dir = job?.Dir ?? DogCreationJob.DogsDir(PipeBaseDir);
+                        var dir = job?.Dir ?? DogCreationJob.DogsDir(BaseDir(s));
                         Directory.CreateDirectory(dir);
                         EditorUtility.RevealInFinder(dir);
                     }
@@ -158,16 +184,7 @@ namespace MyLittleAngel.Creation.EditorTools
             using (new EditorGUI.DisabledScope(!busy))
                 if (GUILayout.Button("중지 (job 저장, 이어하기 가능)")) cts?.Cancel();
 
-            if (job != null) DrawJob(job);
-
-            using (new EditorGUI.DisabledScope(busy))
-            {
-                using (new EditorGUILayout.HorizontalScope())
-                {
-                    if (GUILayout.Button("전체 시나리오 점검 (가짜, 21개)")) Run("가짜 시나리오 점검", DoFakeCheck);
-                    EditorGUILayout.LabelField(pipeCheckLine ?? "", GUILayout.MinWidth(150));
-                }
-            }
+            if (job != null) DrawJob(s, job);
         }
 
         void DrawFakeControls()
@@ -192,6 +209,7 @@ namespace MyLittleAngel.Creation.EditorTools
             using (new EditorGUILayout.HorizontalScope())
             {
                 expireStageIdx = EditorGUILayout.Popup("작업 만료", expireStageIdx, StageNames.All);
+                var job = fakeSlot.Job;
                 using (new EditorGUI.DisabledScope(job?.Stage(StageNames.All[expireStageIdx]).TaskId == null))
                     if (GUILayout.Button("현재 job의 이 단계 만료", GUILayout.Width(160)))
                     {
@@ -242,18 +260,20 @@ namespace MyLittleAngel.Creation.EditorTools
             }
         }
 
-        void DrawJob(DogCreationJob j)
+        void DrawJob(PipeSlot s, DogCreationJob j)
         {
             EditorGUILayout.Space(4);
-            EditorGUILayout.LabelField($"job {j.DogId}   {j.State}{(j.Confirmed ? " (확인함)" : "")}   사진 {j.PhotoCount}장   height {j.HeightMeters}", EditorStyles.boldLabel);
+            EditorGUILayout.LabelField($"job {j.DogId}   {j.State}{(j.Confirmed ? " (확인함)" : "")}   사진 {j.PhotoCount}장   height {j.HeightMeters}   프롬프트 {j.PromptVersion}", EditorStyles.boldLabel);
 
-            float preview = hasPipeProgress && pipeProgress.Phase == PipelinePhase.Preview ? pipeProgress.Percent
+            var pr = s.Progress;
+            bool has = s.HasProgress;
+            float preview = has && pr.Phase == PipelinePhase.Preview ? pr.Percent
                 : j.Stage(StageNames.ImageToImage).Status == "SUCCEEDED" && j.PreviewImages.Count > 0 ? 100 : 0;
-            float build = hasPipeProgress && pipeProgress.Phase == PipelinePhase.Build ? pipeProgress.Percent
+            float build = has && pr.Phase == PipelinePhase.Build ? pr.Percent
                 : j.State == JobState.Done ? 100 : 0;
-            var msg = hasPipeProgress ? pipeProgress.Message + (pipeProgress.QueuePosition > 0 ? $" (대기열 {pipeProgress.QueuePosition}번째)" : "") : "";
-            Bar(preview, $"리깅용 이미지 {preview:0}%{(hasPipeProgress && pipeProgress.Phase == PipelinePhase.Preview ? "  " + msg : "")}");
-            Bar(build, $"3D·리깅 {build:0}%{(hasPipeProgress && pipeProgress.Phase == PipelinePhase.Build ? "  " + msg : "")}");
+            var msg = has ? pr.Message + (pr.QueuePosition > 0 ? $" (대기열 {pr.QueuePosition}번째)" : "") : "";
+            Bar(preview, $"리깅용 이미지 {preview:0}%{(has && pr.Phase == PipelinePhase.Preview ? "  " + msg : "")}");
+            Bar(build, $"3D·리깅 {build:0}%{(has && pr.Phase == PipelinePhase.Build ? "  " + msg : "")}");
 
             foreach (var name in StageNames.All)
             {
@@ -318,13 +338,13 @@ namespace MyLittleAngel.Creation.EditorTools
         }
 
         // ---------------- 실행 ----------------
-        async Task DoPipeStart()
+        async Task DoPipeStart(PipeSlot s)
         {
-            pipeline = NewPipeline();
-            hasPipeProgress = false;
+            s.Pipeline = NewPipeline(s); // 지금 고른 프롬프트로
+            s.HasProgress = false;
             try
             {
-                await pipeline.StartAsync(photos.ToList(), rigHeight, cts.Token);
+                await s.Pipeline.StartAsync(photos.ToList(), rigHeight, cts.Token);
             }
             finally
             {
@@ -334,22 +354,25 @@ namespace MyLittleAngel.Creation.EditorTools
 
         void SimulateRestart()
         {
-            // 파이프라인·가짜 클라이언트 객체를 버리고 job.json과 가짜 서버 상태 파일에서 다시 읽음
-            pipeline = null;
+            // 가짜 탭의 파이프라인·가짜 클라이언트 객체를 버리고 job.json과 가짜 서버 상태 파일에서 다시 읽음
+            var s = fakeSlot;
+            s.Pipeline = null;
             fake = null;
-            hasPipeProgress = false;
-            if (job != null) job = DogCreationJob.Load(job.Dir);
+            s.HasProgress = false;
+            if (s.Job != null) s.Job = DogCreationJob.Load(s.Job.Dir);
             RefreshJobs();
             statusLine = "앱 재시작 흉내: job.json과 가짜 서버 상태를 다시 읽음. '이어하기'로 계속";
         }
 
-        void DiscardJob()
+        void DiscardJob(PipeSlot s)
         {
-            if (!EditorUtility.DisplayDialog("job 폐기", $"{job.DogId} 폴더를 지웁니다.\n{job.Dir}\n\nMeshy 서버 작업은 취소되지 않고, 이미 쓴 크레딧은 돌아오지 않음.", "폐기", "취소"))
+            var job = s.Job;
+            var note = s.Fake ? "" : "\n\nMeshy 서버 작업은 취소되지 않고, 이미 쓴 크레딧은 돌아오지 않음.";
+            if (!EditorUtility.DisplayDialog("job 폐기", $"{job.DogId} 폴더를 지웁니다.\n{job.Dir}{note}", "폐기", "취소"))
                 return;
             job.Delete();
-            job = null;
-            hasPipeProgress = false;
+            s.Job = null;
+            s.HasProgress = false;
             RefreshJobs();
             statusLine = "job 폐기함";
         }

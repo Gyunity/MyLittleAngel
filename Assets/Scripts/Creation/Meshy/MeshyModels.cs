@@ -149,6 +149,9 @@ namespace MyLittleAngel.Creation.Meshy
         [JsonProperty("ai_model")] public string AiModel = MeshyDefaults.ImageModel;
         [JsonProperty("prompt")] public string Prompt = MeshyDefaults.R2Prompt;
         [JsonProperty("reference_image_urls")] public List<string> ReferenceImageUrls = new(); // data URI 1~5장
+        /// <summary>사진 대신 이전 image-to-image(또는 text-to-image) 작업 결과를 입력으로 (이전 이미지 고치기).
+        /// 쓸 때는 ReferenceImageUrls를 null로 (null은 보내지 않음). 둘 다 보내면 Meshy는 input_task_id를 씀.</summary>
+        [JsonProperty("input_task_id")] public string InputTaskId;
         [JsonProperty("generate_multi_view")] public bool GenerateMultiView = true;
     }
 

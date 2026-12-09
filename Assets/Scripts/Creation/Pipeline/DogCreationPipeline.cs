@@ -53,6 +53,8 @@ namespace MyLittleAngel.Creation.Pipeline
         public int MinBalance = MeshyDefaults.R2TotalCost;
         public int MaxPhotos = 3;
         public string ImageModel = MeshyDefaults.ImageModel;
+        /// <summary>새 job의 리깅용 이미지 프롬프트 버전. 다시 만들기·이어하기는 job에 저장된 버전을 씀.</summary>
+        public string PromptVersion = MeshyDefaults.DefaultPromptVersion;
         public int DownloadAttempts = 3;
         public float DownloadBackoffSec = 2f;
         /// <summary>POST 응답이 없을 때: 보낸 시각 −DedupLeadSec ~ +DedupWindowSec 안에 만들어진 같은 종류 작업을 찾음</summary>
@@ -129,6 +131,7 @@ namespace MyLittleAngel.Creation.Pipeline
                 if (!PhotoPreprocessor.IsSupported(p)) throw new ArgumentException($"지원하지 않는 형식: {Path.GetFileName(p)} (jpg, jpeg, png만 받음)");
             }
             if (heightMeters <= 0) throw new ArgumentException($"height_meters는 0보다 커야 함 ({heightMeters})");
+            MeshyDefaults.PromptText(opt.PromptVersion); // 모르는 버전이면 유료 요청 전에 멈춤
 
             var balance = await CheckBalance("시작", ct);
             var total = MeshyDefaults.ImageToImageCost(opt.ImageModel) + BuildStages.Sum(s => StageCost(null, s));
@@ -139,9 +142,10 @@ namespace MyLittleAngel.Creation.Pipeline
             job.HeightMeters = heightMeters;
             job.PhotoCount = photoPaths.Count;
             job.ImageModel = opt.ImageModel;
+            job.PromptVersion = opt.PromptVersion;
             CurrentJob = job;
             Save(job);
-            Debug.Log($"[Pipeline] 새 job {job.DogId} ({job.Dir}), 사진 {photoPaths.Count}장, height_meters {heightMeters}");
+            Debug.Log($"[Pipeline] 새 job {job.DogId} ({job.Dir}), 사진 {photoPaths.Count}장, height_meters {heightMeters}, 프롬프트 {job.PromptVersion}");
 
             await Guard(job, async () =>
             {
@@ -514,7 +518,7 @@ namespace MyLittleAngel.Creation.Pipeline
             switch (name)
             {
                 case StageNames.ImageToImage:
-                    var req = new ImageToImageRequest { AiModel = job.ImageModel };
+                    var req = new ImageToImageRequest { AiModel = job.ImageModel, Prompt = MeshyDefaults.PromptText(job.PromptVersion) };
                     foreach (var p in job.InputPhotos())
                         req.ReferenceImageUrls.Add("data:image/jpeg;base64," + Convert.ToBase64String(File.ReadAllBytes(p)));
                     if (req.ReferenceImageUrls.Count == 0) throw new InvalidOperationException("전처리한 사진이 없음");

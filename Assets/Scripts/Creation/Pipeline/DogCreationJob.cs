@@ -84,6 +84,8 @@ namespace MyLittleAngel.Creation.Pipeline
         [JsonProperty("photoCount")] public int PhotoCount;
         [JsonProperty("heightMeters")] public float HeightMeters = Meshy.MeshyDefaults.DefaultRigHeightMeters;
         [JsonProperty("imageModel")] public string ImageModel = Meshy.MeshyDefaults.ImageModel;
+        /// <summary>리깅용 이미지 프롬프트 버전 (MeshyDefaults.R2Prompts). 이 필드가 없는 예전 job은 v2.</summary>
+        [JsonProperty("promptVersion")] public string PromptVersion = Meshy.MeshyDefaults.DefaultPromptVersion;
 
         [JsonProperty("state"), JsonConverter(typeof(StringEnumConverter))] public JobState State = JobState.Preparing;
         /// <summary>유저가 리깅용 이미지를 보고 "진행"을 누름. 이미지를 새로 만들면 false로 돌아감.</summary>
