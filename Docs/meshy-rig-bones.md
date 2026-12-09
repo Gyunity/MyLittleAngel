@@ -18,11 +18,13 @@
 
 ## 기준점 뼈 (세 마리 모두 있음)
 
-`root`, `hips`, `chest`, `head`, `clavicle.L/R`, `frontFoot.L/R`, `frontToe.L/R`, `rearUpr.L/R`, `rearFoot.L/R`, `rearToe.L/R`, `tail`로 시작하는 뼈
+`root`, `hips`, `chest`, `head`, `clavicle.L/R`, `frontToe.L/R`, `rearUpr.L/R`, `rearToe.L/R`, `tail`로 시작하는 뼈
+
+> 12/9 수정: 12/9 파이프라인 모델(A, v2)에는 `frontFoot`이 없음 (clavicle → frontLwr → frontHorselink → frontToe). `frontFoot`, `rearFoot`은 기준점에서 제외
 
 ## 체형마다 바뀌는 뼈 (매핑에 쓰지 않음)
 
-`frontUpr`, `frontLwr`, `frontHorselink`, `frontLeg_03`, `rearLwr`, `rearHorselink`, `rearLeg_04`, `spine_04`, `neck_01`, 귀·턱 뼈, 꼬리 중간 이름
+`frontUpr`, `frontLwr`, `frontHorselink`, `frontLeg_03`, `frontFoot`, `rearLwr`, `rearHorselink`, `rearLeg_04`, `rearFoot`, `spine_02`, `spine_03`, `spine_04`, `neck_01`, 귀·턱 뼈, 꼬리 중간 이름
 
 ## DogBoneMap 매핑 (MeshyQuadruped 프로필)
 
@@ -35,6 +37,13 @@
 | BackLegL / R | rearUpr.L / rearUpr.R | 뒷다리 시작 |
 | 앞발 끝 L / R | frontToe.L / frontToe.R | 발 그림자용 |
 | 뒷발 끝 L / R | rearToe.L / rearToe.R | 발 그림자용 |
+
+## 12/9 파이프라인 모델 (A, v2) 추가 확인
+- 꼬리 3개 (tail1 → tail2 → tail_03), 척추 spine_02 → spine2 → spine_04
+- 앞다리 clavicle → frontLwr → frontHorselink → frontToe (frontFoot 없음)
+- 걷기 클립 이름 `Walking` (walk 키워드 매칭), 0.67초 주기, 제자리 걷기
+- 앞 방향 +Z, 메시 높이 0.50m (height_meters 0.5와 일치)
+- clavicle 높이 0.206m, 등 윗면 약 0.29m → clavicle은 어깨 관절(기갑보다 아래)
 
 ## 기타
 - 귀 뼈가 있는 강아지(B, C)는 나중에 idle에 귀 흔들기를 넣을 수 있음
