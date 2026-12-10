@@ -81,6 +81,7 @@ public class DogGroundShadow : MonoBehaviour
         if (dog != null)
         {
             dog.Loaded += Init;
+            dog.LoadStarted += OnDogLoadStarted;
             dog.SizeChanged += OnDogSizeChanged;
         }
         else Debug.LogError("[GroundShadow] GlbRuntimeLoader를 찾지 못했습니다");
@@ -97,10 +98,23 @@ public class DogGroundShadow : MonoBehaviour
         if (dog != null)
         {
             dog.Loaded -= Init;
+            dog.LoadStarted -= OnDogLoadStarted;
             dog.SizeChanged -= OnDogSizeChanged;
         }
         if (material != null) Destroy(material);
         if (quadMesh != null) Destroy(quadMesh);
+    }
+
+    // 다시 불러오기: 이전 모델의 발 본을 더 읽지 않도록 블롭을 지우고, 다음 Loaded에서 Init으로 새로 만든다.
+    // 재질과 쿼드 메시는 재사용
+    void OnDogLoadStarted()
+    {
+        if (!initialized) return;
+        if (container != null) Destroy(container.gameObject);
+        container = null;
+        feet.Clear();
+        ambientBlob = coreBlob = null;
+        initialized = false;
     }
 
     void Init()
@@ -120,9 +134,9 @@ public class DogGroundShadow : MonoBehaviour
         }
 
         initialized = true;
-        material = new Material(blobShader) { name = "BlobShadow (runtime)" };
-        block = new MaterialPropertyBlock();
-        quadMesh = BuildQuad();
+        if (material == null) material = new Material(blobShader) { name = "BlobShadow (runtime)" };
+        block ??= new MaterialPropertyBlock();
+        if (quadMesh == null) quadMesh = BuildQuad();
 
         container = new GameObject("GroundShadow").transform;
         container.SetParent(groundRoot, false);
@@ -175,9 +189,25 @@ public class DogGroundShadow : MonoBehaviour
             Debug.Log($"[GroundShadow] 본 목록 ({names.Count}): {string.Join(", ", names)}");
         }
 
-        var footBones = footBoneNames != null && footBoneNames.Length > 0
-            ? FindByName(bones, footBoneNames)
-            : FindLegEnds(bones);
+        // 지정 이름 -> BoneMap 발끝 4개 -> 이름에 leg/foot/paw가 들어간 끝 본 순
+        List<Transform> footBones;
+        string source;
+        var map = dog.BoneMap;
+        if (footBoneNames != null && footBoneNames.Length > 0)
+        {
+            footBones = FindByName(bones, footBoneNames);
+            source = "지정";
+        }
+        else if (map != null && !dog.IgnoreBoneMap && map.Toes.Count > 0)
+        {
+            footBones = map.Toes;
+            source = $"BoneMap {map.Profile} 발끝";
+        }
+        else
+        {
+            footBones = FindLegEnds(bones);
+            source = dog.IgnoreBoneMap ? "이름 키워드 (debugIgnoreBoneMap)" : "이름 키워드";
+        }
 
         if (footBones.Count == 0)
         {
@@ -191,7 +221,7 @@ public class DogGroundShadow : MonoBehaviour
             feet.Add(new Foot { bone = bone, renderer = CreateBlob("Foot_" + bone.name) });
             used.Add(bone.name);
         }
-        Debug.Log($"[GroundShadow] 발 본 {used.Count}개: {string.Join(", ", used)}");
+        Debug.Log($"[GroundShadow] 발 본 {used.Count}개 ({source}): {string.Join(", ", used)}");
     }
 
     static List<Transform> FindByName(Transform[] bones, string[] names)

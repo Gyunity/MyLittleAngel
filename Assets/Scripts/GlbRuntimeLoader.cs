@@ -1,6 +1,7 @@
 ﻿using GLTFast;
 using System.Collections.Generic;
 using System.IO;
+using System.Threading.Tasks;
 using UnityEngine;
 
 public class GlbRuntimeLoader : MonoBehaviour
@@ -34,30 +35,49 @@ public class GlbRuntimeLoader : MonoBehaviour
     [SerializeField] private float idleHeadYawAngle = 8f;
     [Tooltip("고개를 위아래로 끄덕이는 각도")]
     [SerializeField] private float idleHeadPitchAngle = 3f;
-    [Tooltip("꼬리 마디 하나당 좌우 흔들림 각도")]
-    [SerializeField] private float idleTailWagAngle = 6f;
+    [Tooltip("꼬리 전체의 좌우 흔들림 각도. 마디당 각도 = 이 값 / 꼬리 마디 수 (SampleDog 5마디 x 6도 = 30도). Play 중에 바꾸면 바로 반영")]
+    [SerializeField] private float idleTailWagTotalAngle = 30f;
+
+    [Header("꼬리 끝-등 거리 (꼬리가 등에 닿는 모델)")]
+    [Tooltip("꼬리 끝과 몸통 사이 최소 거리가 몸 길이의 이 비율보다 가까우면 흔들기 폭을 줄인다 (0.03 = 50cm 강아지에서 약 1.5cm)")]
+    [SerializeField, Range(0.001f, 0.2f)] private float tailClearanceSafeRatio = 0.03f;
+    [Tooltip("거리가 0일 때 흔들기 배율 (거리가 안전 거리에 가까워질수록 1까지 올라감)")]
+    [SerializeField, Range(0f, 1f)] private float tailWagMinScale = 0.25f;
+    [Tooltip("디버그: -1이면 자동 (꼬리-등 거리로 정함), 0~1이면 그 배율로 강제. Play 중에 바꾸면 바로 반영")]
+    [SerializeField, Range(-1f, 1f)] private float tailWagScaleOverride = -1f;
+    private float autoTailWagScale = 1f;       // 로드할 때 꼬리-등 거리로 정한 배율
+    private float builtTailWagAngle = float.NaN; // 지금 idle 클립을 만들 때 쓴 꼬리 전체 각도 (배율 적용 후)
+    private float TailWagScale => tailWagScaleOverride >= 0f ? Mathf.Clamp01(tailWagScaleOverride) : autoTailWagScale;
+    private float EffectiveTailWagAngle => idleTailWagTotalAngle * TailWagScale;
     [Header("크기 측정 (디버그)")]
     [Tooltip("로드 직후 Renderer, 본, 어깨 높이, 전체 높이, XR Origin 스케일을 로그로 출력하고 기즈모로 그림")]
     [SerializeField] private bool logMeasurement = true;
     [Header("어깨 높이 측정")]
-    [Tooltip("어깨 위치 기준 본 이름 (여러 개는 쉼표로 구분, 평균 위치 사용). 비우면 frontleg, R_frontleg (앞다리 뿌리)")]
+    [Tooltip("어깨 위치 기준 본 이름 (여러 개는 쉼표로 구분, 평균 위치 사용). 비우면 DogBoneMap의 앞다리 뿌리 (Meshy clavicle.L/R, SampleDog frontleg/R_frontleg)")]
     [SerializeField] private string shoulderBoneName = "";
     [Tooltip("어깨 단면 반폭 = 몸 길이 x 이 값")]
     [SerializeField, Range(0.005f, 0.1f)] private float shoulderSliceRatio = 0.025f;
     [Tooltip("단면 안에서 어깨 본보다 높은 정점(등 윗면)의 이 퍼센타일을 어깨 높이로 사용. 1이면 최대값. 낮출수록 튀는 털 끝을 더 많이 무시")]
     [SerializeField, Range(0.5f, 1f)] private float shoulderPercentile = 0.98f;
-    [Tooltip("어깨 높이를 잴 때 뺄 본 이름 키워드 (쉼표 구분). 이 본과 그 자식 본에 붙은 정점은 제외")]
+    [Tooltip("어깨 높이를 잴 때 뺄 본 이름 키워드 (쉼표 구분). 이 본과 그 자식 본에 붙은 정점은 제외. " +
+             "DogBoneMap이 리그를 알아본 경우(Meshy, SampleDog)에는 쓰지 않고 머리/꼬리 역할 뼈를 뺌")]
     [SerializeField] private string shoulderExcludeBones = "head,tail";
     [Tooltip("제외할 본 가중치 합이 이 값 이상인 정점은 어깨 측정에서 뺌")]
     [SerializeField, Range(0.05f, 1f)] private float shoulderExcludeMaxWeight = 0.5f;
     [Tooltip("등선을 뒷다리에서 앞쪽으로 따라가다 기울기(높이/길이)가 이 값을 처음 넘는 곳 = 목이 시작되는 곳. 그 직전 높이를 어깨로 봄. " +
              "1 = 45도, 0.5 = 약 27도. 초록 표시선이 목에 걸리면 낮추고, 등 중간에 걸리면 높임")]
     [SerializeField, Range(0.2f, 3f)] private float shoulderNeckSlope = 1f;
+    [Header("대체 어깨 방식 (기준 본이 없거나 측정 실패)")]
+    [Tooltip("어깨 높이 = 전체 높이(서 있는 자세의 가장 높은 정점) x 이 값. 기본값은 SampleDog에서 잰 어깨/전체 비율 " +
+             "(12/10 로그: 어깨 26.8cm / 전체 36.2cm = 0.74)")]
+    [SerializeField, Range(0.3f, 1f)] private float fallbackShoulderToTotalRatio = 0.74f;
+    [Tooltip("디버그: 어깨 기준 본(BoneMap, 지정 이름, 키워드)과 BoneMap 머리/꼬리 제외, BoneMap 발끝을 일부러 쓰지 않고 " +
+             "대체 방식으로 잰다. 다음 불러오기부터 적용 (idle 뼈는 그대로 BoneMap 사용)")]
+    [SerializeField] private bool debugIgnoreBoneMap = false;
+
     [Tooltip("기기 화면에 측정한 어깨 위치를 초록 세로선으로 표시 (확인용, 값을 정한 뒤에는 끄기)")]
     [SerializeField] private bool showShoulderMarker = true;
     private LineRenderer shoulderMarker;
-    private static readonly string[] DefaultShoulderBones = { "frontleg", "R_frontleg" };
-    private static readonly string[] DefaultHipBones = { "backleg", "R_backleg" };
     private static readonly string[] FallbackShoulderKeywords = { "shoulder", "scapula", "clavicle", "withers", "chest" };
     private static readonly string[] CandidateBoneKeywords =
         { "shoulder", "scapula", "clavicle", "withers", "chest", "spine", "neck", "arm", "leg", "foot", "paw" };
@@ -88,6 +108,12 @@ public class GlbRuntimeLoader : MonoBehaviour
     private bool isLoaded;
     public event System.Action Loaded;
     public bool IsLoaded => isLoaded;
+    // 로드한 모델의 뼈 역할 매핑 (로드할 때마다 새로 만듦)
+    public DogBoneMap BoneMap { get; private set; }
+    // 디버그: 측정과 발 그림자에서 BoneMap을 쓰지 않음 (DogGroundShadow도 따름)
+    public bool IgnoreBoneMap => debugIgnoreBoneMap;
+    // 어깨 높이를 재지 못해 전체 높이 x 비율로 추정했으면 true (6일차 UI "크기 추정값" 표시용)
+    public bool SizeIsEstimate { get; private set; }
     // 크기 맞춘 직후 모델 바운즈 (이 Transform 로컬 좌표). 오브젝트가 꺼져 있어도 쓸 수 있도록 저장
     public Bounds LocalBounds { get; private set; }
     // 지금 적용된 어깨 높이 (cm)
@@ -105,9 +131,33 @@ public class GlbRuntimeLoader : MonoBehaviour
     private float EffectiveShoulderCm =>
         shoulderHeightCm > 0f ? Mathf.Clamp(shoulderHeightCm, MinShoulderCm, MaxShoulderCm) : DefaultShoulderHeightCm;
 
+    // 기본 모델 (StreamingAssets에서 persistentDataPath로 복사한 파일)
+    public string DefaultModelPath => Path.Combine(Application.persistentDataPath, fileName);
+    // 지금 불러와 있는 모델 파일 경로
+    public string LoadedPath { get; private set; }
+    public bool IsLoading => loading;
+    // 새 모델을 읽는 데 성공해 이전 모델을 지우기 직전에 호출 (읽기에 실패하면 오지 않고 이전 모델이 유지됨)
+    public event System.Action LoadStarted;
+
+    private bool loading;
+    private GltfImport currentImport;
+    private Transform modelRoot;                  // 모델은 이 자식 아래에 만들고 다시 불러올 때 통째로 지움
+    private readonly HashSet<Material> clonedMaterials = new();  // ApplyNormalStrength가 r.materials로 만든 복제 재질
+    private AnimationClip proceduralIdleAsset;
+    private Vector3 initialLocalScale, initialLocalPosition;      // ApplySize/FitToHeight가 바꾸므로 다시 불러올 때 되돌림
+
+    // 모델 관련 검색은 이 아래에서만 (어깨 표시선 등 디버그 오브젝트 제외)
+    private Transform ModelRoot => modelRoot != null ? modelRoot : transform;
+
+    private void Awake()
+    {
+        initialLocalScale = transform.localScale;
+        initialLocalPosition = transform.localPosition;
+    }
+
     async void Start()
     {
-        string path = Path.Combine(Application.persistentDataPath, fileName);
+        string path = DefaultModelPath;
         Debug.Log($"[GlbLoader] 경로 : {path}");
 
         if (!File.Exists(path))
@@ -127,34 +177,125 @@ public class GlbRuntimeLoader : MonoBehaviour
             File.WriteAllBytes(path, req.downloadHandler.data);
         }
 
-        var settings = new ImportSettings
-        {
-            AnimationMethod = AnimationMethod.Legacy
-        };
+        if (this == null) return;
+        await LoadAsync(path);
+    }
 
-        var gltf = new GltfImport();
-
-        if (!await gltf.Load(path, settings))
+    /// <summary>
+    /// GLB를 불러와 지금 모델을 바꾼다. 읽기에 실패하면 이전 모델을 그대로 둔다.
+    /// 성공하면 LoadStarted → (이전 모델 제거, 새 모델 측정·크기 맞추기) → Loaded 순으로 호출
+    /// </summary>
+    public async Task<bool> LoadAsync(string path)
+    {
+        if (loading)
         {
-            Debug.LogError("[GlbLoader] GLB 로드 실패");
-            return;
+            Debug.LogWarning($"[GlbLoader] 이미 불러오는 중이라 무시합니다: {path}");
+            return false;
+        }
+        if (string.IsNullOrEmpty(path) || !File.Exists(path))
+        {
+            Debug.LogError($"[GlbLoader] 파일이 없습니다: {path}");
+            return false;
         }
 
-        if (!await gltf.InstantiateMainSceneAsync(transform))
+        loading = true;
+        GltfImport gltf = null;
+        try
         {
-            Debug.LogError("[GlbLoader] 생성 실패");
-            return;
+            Debug.Log($"[GlbLoader] 불러오기 시작: {path}");
+            var settings = new ImportSettings { AnimationMethod = AnimationMethod.Legacy };
+            gltf = new GltfImport();
+            if (!await gltf.Load(path, settings))
+            {
+                Debug.LogError($"[GlbLoader] GLB 로드 실패, 이전 모델을 유지합니다: {path}");
+                return false;
+            }
+            if (this == null) return false;   // 기다리는 동안 파괴됨 (Play 종료 등)
+
+            LoadStarted?.Invoke();
+            UnloadCurrent();
+
+            var rootGo = new GameObject("Model") { layer = gameObject.layer };
+            rootGo.transform.SetParent(transform, false);
+            modelRoot = rootGo.transform;
+            if (!await gltf.InstantiateMainSceneAsync(modelRoot))
+            {
+                Debug.LogError($"[GlbLoader] 생성 실패: {path}");
+                if (this != null) UnloadCurrent();
+                return false;
+            }
+            if (this == null) return false;
+            currentImport = gltf;
+            gltf = null;   // 이제 currentImport가 관리
+            LoadedPath = path;
+            FinishLoad();
+            Debug.Log($"[GlbLoader] 불러오기 완료: {path}");
+            return true;
         }
+        finally
+        {
+            gltf?.Dispose();   // 실패했거나 중간에 파괴된 경우의 새 import
+            loading = false;
+        }
+    }
+
+    // 이전 모델과 그 리소스를 지우고 상태를 처음으로 돌린다
+    private void UnloadCurrent()
+    {
+        if (anim != null) anim.Stop();
+        if (modelRoot != null)
+        {
+            // Destroy는 프레임 끝에 일어나므로, 같은 프레임의 검색에 걸리지 않도록 먼저 떼어 끈다
+            var old = modelRoot.gameObject;
+            old.SetActive(false);
+            old.transform.SetParent(null, false);
+            Destroy(old);
+            modelRoot = null;
+        }
+        foreach (var m in clonedMaterials) if (m != null) Destroy(m);
+        clonedMaterials.Clear();
+        if (proceduralIdleAsset != null) { Destroy(proceduralIdleAsset); proceduralIdleAsset = null; }
+        currentImport?.Dispose();   // 메시, 텍스처, 원본 재질, 클립 해제
+        currentImport = null;
+
+        transform.localScale = initialLocalScale;
+        transform.localPosition = initialLocalPosition;
+        BoneMap = null;
+        LoadedPath = null;
+        isLoaded = false;
+        hasBase = false;
+        fallbackApplied = false;
+        SizeIsEstimate = false;
+        autoTailWagScale = 1f;
+        builtTailWagAngle = float.NaN;
+        anim = null;
+        firstClip = walkClip = idleClip = null;
+        appliedShoulderCm = -1f;
+        appliedNormalStrength = -1f;
+        autoDefaultShoulderCm = 0f;
+        oldFitBoundsHeight = 0f;
+        hasMeasurement = false;
+        LocalBounds = default;
+        // 어깨 표시선은 남겨 두고 새 측정에서 다시 그린다
+        if (shoulderMarker != null) shoulderMarker.enabled = false;
+    }
+
+    private void FinishLoad()
+    {
+        BoneMap = DogBoneMap.Build(modelRoot);
+        Debug.Log(BoneMap.Describe());
 
         // 서 있는 자세로 재야 하므로 애니메이션 준비를 먼저 한다.
         // Loaded 구독자가 오브젝트를 비활성화할 수 있으므로 크기 맞추기까지 Loaded 전에 끝낸다
         // 기존 방식(FitToHeight)은 애니메이션 준비 전에 bounds를 쟀으므로, 기본값 비교용으로 같은 시점 값을 남긴다
-        var preAnimRenderers = GetComponentsInChildren<Renderer>(true);
+        var preAnimRenderers = ModelRoot.GetComponentsInChildren<Renderer>(true);
         if (preAnimRenderers.Length > 0) oldFitBoundsHeight = MeasureFrame.InverseTransformVector(
             new Vector3(0f, GetBounds(preAnimRenderers).size.y, 0f)).magnitude;
         SetupAnimation();
         if (logMeasurement) LogModelInfo();
         hasBase = MeasureBase();
+        // 꼬리-등 거리로 정한 배율이 idle을 만들 때(배율 1)와 다르면 다시 만든다
+        RebuildProceduralIdleIfChanged();
         ApplySize();
         if (logMeasurement) MeasureStandingPose("적용 후 서 있는 자세 (걷기 첫 프레임)");
         isLoaded = true;
@@ -163,7 +304,7 @@ public class GlbRuntimeLoader : MonoBehaviour
 
     private void SetupAnimation()
     {
-        anim = GetComponentInChildren<Animation>(true);
+        anim = ModelRoot.GetComponentInChildren<Animation>(true);
         if (anim == null)
         {
             Debug.LogError("[GlbLoader] Animation 컴포넌트가 없습니다");
@@ -177,7 +318,15 @@ public class GlbRuntimeLoader : MonoBehaviour
             firstClip ??= state.name;
         }
 
-        walkClip = ResolveClip(walkClipName, "walk") ?? firstClip;
+        walkClip = ResolveClip(walkClipName, "walk");
+        string walkMatch;
+        if (walkClip == null)
+        {
+            walkClip = firstClip;
+            walkMatch = $"아니오 (첫 클립 사용: {firstClip ?? "없음"})";
+        }
+        else walkMatch = walkClip == walkClipName ? $"지정 ({walkClip})" : $"예 ({walkClip})";
+        Debug.Log($"[GlbLoader] walk 키워드 매칭: {walkMatch}");
         idleClip = ResolveClip(idleClipName, "idle");
         if (idleClip == walkClip) idleClip = null;
         // idle 클립이 없으면 걷기 첫 프레임 자세를 기준으로 idle 클립을 만든다
@@ -198,6 +347,7 @@ public class GlbRuntimeLoader : MonoBehaviour
     {
         var root = anim.transform;
         var clip = new AnimationClip { legacy = true, name = ProceduralIdleClip, wrapMode = WrapMode.Loop };
+        proceduralIdleAsset = clip;
         var rootInv = Quaternion.Inverse(root.rotation);
         var chestBones = new List<string>();
         var headBones = new List<string>();
@@ -211,20 +361,22 @@ public class GlbRuntimeLoader : MonoBehaviour
             SetConstantCurves(clip, path, "localScale", t.localScale);
 
             var baseRot = t.localRotation;
-            if (!HasIdleMotion(t.name))
+            var role = GetIdleRole(t);
+            if (role == IdleRole.None)
             {
                 SetConstantCurves(clip, path, baseRot);
                 continue;
             }
 
-            if (t.name == "chest") chestBones.Add(path);
-            else if (t.name == "head") headBones.Add(path);
+            if (role == IdleRole.Chest) chestBones.Add(path);
+            else if (role == IdleRole.Head) headBones.Add(path);
             else tailBones.Add(path);
 
             // 움직임은 강아지 기준 축(위 = Y, 오른쪽 = X, 앞 = Z)으로 정의하고 뼈의 로컬 회전으로 변환
             var parentRot = rootInv * t.parent.rotation;
             var parentInv = Quaternion.Inverse(parentRot);
-            int depth = GetDepth(root, t);
+            // 꼬리는 마디 순번(뿌리 0)으로 위상 지연, 나머지는 쓰지 않음
+            int segment = role == IdleRole.Tail ? BoneMap.TailIndex(t) : 0;
             var x = new Keyframe[IdleSamples + 1];
             var y = new Keyframe[IdleSamples + 1];
             var z = new Keyframe[IdleSamples + 1];
@@ -232,7 +384,7 @@ public class GlbRuntimeLoader : MonoBehaviour
             for (int i = 0; i <= IdleSamples; i++)
             {
                 float time = IdleLength * i / IdleSamples;
-                var q = parentInv * IdleMotion(t.name, depth, time) * parentRot * baseRot;
+                var q = parentInv * IdleMotion(role, segment, time) * parentRot * baseRot;
                 x[i] = new Keyframe(time, q.x);
                 y[i] = new Keyframe(time, q.y);
                 z[i] = new Keyframe(time, q.z);
@@ -245,13 +397,33 @@ public class GlbRuntimeLoader : MonoBehaviour
         }
         clip.EnsureQuaternionContinuity();
 
-        LogIdleBones("가슴", "chest", chestBones);
-        LogIdleBones("머리", "head", headBones);
-        LogIdleBones("꼬리", "tail*", tailBones);
+        LogIdleBones("가슴", "BoneMap.Chest (chest)", chestBones);
+        LogIdleBones("머리", "BoneMap.Head (head)", headBones);
+        LogIdleBones("꼬리", "BoneMap.Tail (hips 아래 tail* 체인)", tailBones);
 
         anim.AddClip(clip, ProceduralIdleClip);
         anim[ProceduralIdleClip].wrapMode = WrapMode.Loop;
+        builtTailWagAngle = EffectiveTailWagAngle;
         return ProceduralIdleClip;
+    }
+
+    // 꼬리 흔들기 값이 바뀌면 걷기 첫 프레임 자세로 맞춘 뒤 코드 idle 클립을 다시 만들어 재생한다.
+    // 걷는 중이면 미룬다 (자세를 맞추면 걷기가 끊기므로). 다시 만들었으면 true
+    private bool RebuildProceduralIdleIfChanged()
+    {
+        if (anim == null || idleClip != ProceduralIdleClip || walkClip == null) return false;
+        if (Mathf.Approximately(EffectiveTailWagAngle, builtTailWagAngle)) return false;
+        if (anim.IsPlaying(walkClip) && anim[walkClip].weight > 0f) return false;
+        anim.Stop();
+        anim.RemoveClip(ProceduralIdleClip);
+        if (proceduralIdleAsset != null) Destroy(proceduralIdleAsset);
+        SnapToWalkFirstFrame();
+        BuildProceduralIdle();
+        anim.Play(idleClip);
+        Debug.Log($"[GlbLoader] 꼬리 흔들기 다시 적용: 전체 {EffectiveTailWagAngle:0.0}도 " +
+                  $"(설정 {idleTailWagTotalAngle:0.0}도 x 배율 {TailWagScale:0.00}{(tailWagScaleOverride >= 0f ? " 강제" : " 자동")}), " +
+                  $"마디 {BoneMap?.Tail.Length ?? 0}개");
+        return true;
     }
 
     private static void LogIdleBones(string part, string pattern, List<string> bones)
@@ -262,20 +434,28 @@ public class GlbRuntimeLoader : MonoBehaviour
             Debug.LogWarning($"[GlbLoader] Idle {part} 뼈를 찾지 못했습니다 (찾는 이름: {pattern}). 이 부위는 움직이지 않습니다");
     }
 
-    private static bool HasIdleMotion(string boneName) =>
-        boneName == "chest" || boneName == "head" ||
-        boneName.StartsWith("tail", System.StringComparison.OrdinalIgnoreCase);
+    private enum IdleRole { None, Chest, Head, Tail }
 
-    private Quaternion IdleMotion(string boneName, int depth, float time)
+    private IdleRole GetIdleRole(Transform t)
+    {
+        if (BoneMap == null) return IdleRole.None;
+        if (t == BoneMap.Chest) return IdleRole.Chest;
+        if (t == BoneMap.Head) return IdleRole.Head;
+        return BoneMap.TailIndex(t) >= 0 ? IdleRole.Tail : IdleRole.None;
+    }
+
+    private Quaternion IdleMotion(IdleRole role, int segment, float time)
     {
         float phase = 2f * Mathf.PI * time / IdleLength;
-        if (boneName == "chest")   // 3초 주기 숨쉬기
+        if (role == IdleRole.Chest)   // 3초 주기 숨쉬기
             return Quaternion.Euler(idleBreathAngle * Mathf.Sin(2f * phase), 0f, 0f);
-        if (boneName == "head")    // 6초 주기로 천천히 두리번
+        if (role == IdleRole.Head)    // 6초 주기로 천천히 두리번
             return Quaternion.Euler(idleHeadPitchAngle * Mathf.Sin(2f * phase + 1f),
                                     idleHeadYawAngle * Mathf.Sin(phase), 0f);
         // 꼬리: 1.2초 주기, 끝으로 갈수록 살짝 늦게 따라오도록 위상 지연
-        return Quaternion.Euler(0f, idleTailWagAngle * Mathf.Sin(5f * phase - depth * 0.4f), 0f);
+        // 마디당 각도 = 전체 각도 / 마디 수 → 마디 수와 관계없이 꼬리 끝 흔들림 폭이 같다
+        float perSegment = EffectiveTailWagAngle / Mathf.Max(1, BoneMap.Tail.Length);
+        return Quaternion.Euler(0f, perSegment * Mathf.Sin(5f * phase - segment * 0.4f), 0f);
     }
 
     private static void SetConstantCurves(AnimationClip clip, string path, string property, Vector3 v)
@@ -298,13 +478,6 @@ public class GlbRuntimeLoader : MonoBehaviour
         var path = t.name;
         for (var p = t.parent; p != root; p = p.parent) path = p.name + "/" + path;
         return path;
-    }
-
-    private static int GetDepth(Transform root, Transform t)
-    {
-        int depth = 0;
-        for (var p = t.parent; p != root; p = p.parent) depth++;
-        return depth;
     }
 
     private string ResolveClip(string clipName, string keyword)
@@ -374,6 +547,8 @@ public class GlbRuntimeLoader : MonoBehaviour
         // 인스펙터나 SetShoulderHeightCm으로 바뀐 키를 반영
         if (isLoaded && !Mathf.Approximately(EffectiveShoulderCm, appliedShoulderCm))
             ApplySize();
+        // 인스펙터에서 바꾼 꼬리 흔들기 각도/배율을 반영
+        if (isLoaded) RebuildProceduralIdleIfChanged();
     }
 
     // 어깨 높이(cm)에 맞춰 스케일을 정하고, 가장 낮은 정점이 부모(DogRoot) 원점 높이에 오도록 놓는다
@@ -390,7 +565,8 @@ public class GlbRuntimeLoader : MonoBehaviour
                 transform.localPosition = -(transform.localRotation * Vector3.Scale(transform.localScale, groundAnchorLocal));
             else
                 Debug.LogWarning("[GlbLoader] 부모가 없어 바닥 위치를 맞추지 않습니다");
-            Debug.Log($"[GlbLoader] 크기 적용: 어깨 {cm:0.0}cm ({(shoulderHeightCm > 0f ? "입력값" : "기본값")}), 스케일 {transform.localScale.x:0.#####}");
+            Debug.Log($"[GlbLoader] 크기 적용: 어깨 {cm:0.0}cm ({(shoulderHeightCm > 0f ? "입력값" : "기본값")}), 스케일 {transform.localScale.x:0.#####}" +
+                      (SizeIsEstimate ? " [크기 추정값: 어깨를 전체 높이 x 비율로 추정]" : ""));
         }
         else if (!fallbackApplied)
         {
@@ -406,7 +582,7 @@ public class GlbRuntimeLoader : MonoBehaviour
     // 어깨 측정에 실패했을 때만 쓰는 기존 방식
     private void FitToHeight(float height)
     {
-        var renderers = GetComponentsInChildren<Renderer>();
+        var renderers = ModelRoot.GetComponentsInChildren<Renderer>();
         if (renderers.Length == 0) return;
 
         Bounds bounds = GetBounds(renderers);
@@ -429,7 +605,7 @@ public class GlbRuntimeLoader : MonoBehaviour
             LocalBounds = baseLocalBounds;
             return;
         }
-        var renderers = GetComponentsInChildren<Renderer>();
+        var renderers = ModelRoot.GetComponentsInChildren<Renderer>();
         if (renderers.Length == 0) return;
         var bounds = GetBounds(renderers);
         var localSize = transform.InverseTransformVector(bounds.size);
@@ -439,10 +615,12 @@ public class GlbRuntimeLoader : MonoBehaviour
     private void ApplyNormalStrength(float strength)
     {
         int count = 0;
-        foreach (var r in GetComponentsInChildren<Renderer>())
+        foreach (var r in ModelRoot.GetComponentsInChildren<Renderer>())
         {
+            // r.materials는 처음 부를 때 재질을 복제한다. 다시 불러올 때 지우도록 기록
             foreach (var m in r.materials)
             {
+                clonedMaterials.Add(m);
                 if (m.HasProperty("normalTexture_scale")) { m.SetFloat("normalTexture_scale", strength); count++; }
                 if (m.HasProperty("_BumpScale")) { m.SetFloat("_BumpScale", strength); count++; }
             }
@@ -467,6 +645,11 @@ public class GlbRuntimeLoader : MonoBehaviour
     private void OnDestroy()
     {
         if (shoulderMarker != null) Destroy(shoulderMarker.material);
+        foreach (var m in clonedMaterials) if (m != null) Destroy(m);
+        clonedMaterials.Clear();
+        if (proceduralIdleAsset != null) Destroy(proceduralIdleAsset);
+        currentImport?.Dispose();
+        currentImport = null;
     }
 
     // ---------- 크기 측정 ----------
@@ -482,6 +665,11 @@ public class GlbRuntimeLoader : MonoBehaviour
     {
         public List<Vector3> points;
         public List<float> excluded;  // 정점별 머리/꼬리 본 가중치 합 (0 = 몸통, 1 = 머리나 꼬리)
+        public List<float> tailW;     // 정점별 꼬리 뼈(Tail[0]과 자손) 가중치 합
+        public List<float> tipW;      // 정점별 꼬리 끝 쪽 마디(BoneMap.TailTipStart와 자손) 가중치 합
+        public bool hasTailRoot;
+        public Vector3 tailRoot;      // 꼬리 뿌리 뼈 위치 (정점과 같은 자세, MeasureFrame 로컬)
+        public float tailFirstSegment; // 꼬리 첫 마디 길이 (Tail[0] → Tail[1])
         public Bounds vertexBounds;
         public float shoulderYNoExclude, shoulderYStrict; // 비교용: 머리/꼬리 제외 없이, 엄격하게(가중치 0.1 미만만)
         public bool lengthIsX;
@@ -493,6 +681,7 @@ public class GlbRuntimeLoader : MonoBehaviour
         public int sliceCount;        // 단면 안 등 윗면 정점 수 (비교용 단면 방식)
         public float sliceShoulderY, sliceMaxY; // 비교용 단면 방식 결과
         public bool found;
+        public bool estimated;        // 기준 본 측정에 실패해 전체 높이 x 비율로 추정
         public string method;         // 어깨 높이를 정한 방식
         public float shoulderY;       // 최종 어깨 높이
         public Vector3 withersPoint;  // 어깨(기갑) 위치 (윗면 위의 점)
@@ -507,14 +696,32 @@ public class GlbRuntimeLoader : MonoBehaviour
         public float TotalHeight => topY - groundY;
     }
 
+    // 정점을 읽었는데 어깨를 찾지 못하면 전체 높이 x fallbackShoulderToTotalRatio로 추정한다 (automation-plan.md 6-3).
+    // 정점을 아예 읽지 못하면 false (호출한 쪽에서 기존 FitToHeight)
     private bool TrySample(out SizeSample s)
+    {
+        if (!TrySampleCore(out s)) return false;
+        if (s.found) return true;
+        s.found = true;
+        s.estimated = true;
+        s.method = $"대체: 전체 높이 x {fallbackShoulderToTotalRatio:0.000} (추정값, {s.anchorInfo})";
+        s.shoulderY = s.groundY + s.TotalHeight * fallbackShoulderToTotalRatio;
+        var c = s.vertexBounds.center;
+        s.withersPoint = new Vector3(c.x, s.shoulderY, c.z);
+        s.sliceBounds = new Bounds(s.withersPoint, Vector3.zero);
+        return true;
+    }
+
+    private bool TrySampleCore(out SizeSample s)
     {
         s = default;
         var frame = MeasureFrame;
-        var renderers = GetComponentsInChildren<Renderer>(true);
+        var renderers = ModelRoot.GetComponentsInChildren<Renderer>(true);
         var points = new List<Vector3>();
         var excluded = new List<float>();
-        foreach (var r in renderers) CollectVertices(r, frame, points, excluded);
+        var tailW = new List<float>();
+        var tipW = new List<float>();
+        foreach (var r in renderers) CollectVertices(r, frame, points, excluded, tailW, tipW);
         if (points.Count == 0)
         {
             Debug.LogWarning($"{MeasureTag} 정점을 읽지 못해 측정할 수 없습니다");
@@ -525,6 +732,15 @@ public class GlbRuntimeLoader : MonoBehaviour
         foreach (var p in points) vb.Encapsulate(p);
         s.points = points;
         s.excluded = excluded;
+        s.tailW = tailW;
+        s.tipW = tipW;
+        if (BoneMap != null && BoneMap.Tail.Length > 0)
+        {
+            s.hasTailRoot = true;
+            s.tailRoot = frame.InverseTransformPoint(BoneMap.Tail[0].position);
+            s.tailFirstSegment = BoneMap.Tail.Length > 1
+                ? Vector3.Distance(s.tailRoot, frame.InverseTransformPoint(BoneMap.Tail[1].position)) : 0f;
+        }
         s.vertexBounds = vb;
         s.lengthIsX = vb.size.x >= vb.size.z; // 몸 길이 방향 = 수평 바운즈에서 더 긴 축
         s.groundY = vb.min.y;
@@ -586,9 +802,8 @@ public class GlbRuntimeLoader : MonoBehaviour
     // 기울기가 shoulderNeckSlope를 처음 넘기 직전 구간의 높이를 어깨 높이로 한다
     private bool FindWithers(ref SizeSample s, Transform frame)
     {
-        var hips = new List<Transform>();
-        foreach (var t in GetComponentsInChildren<Transform>(true))
-            if (System.Array.IndexOf(DefaultHipBones, t.name) >= 0) hips.Add(t);
+        // 뒷다리 뿌리 (BoneMap). 없으면 몸 중앙에서 시작
+        var hips = BoneMap != null && !debugIgnoreBoneMap ? BoneMap.BackLegs : new List<Transform>();
         float hipAlong;
         if (hips.Count > 0)
         {
@@ -657,9 +872,20 @@ public class GlbRuntimeLoader : MonoBehaviour
         if (snapped && idleClip != null) anim.Play(idleClip);
         if (!ok)
         {
-            Debug.LogWarning($"{MeasureTag} 어깨 높이 측정 실패 ({s.anchorInfo}). shoulderBoneName을 지정하거나 shoulderSliceRatio를 키우세요");
+            Debug.LogWarning($"{MeasureTag} 정점을 읽지 못해 어깨 높이를 잴 수 없습니다 ({s.anchorInfo}). 기존 방식(전체 bounds)으로 맞춥니다");
             return false;
         }
+        SizeIsEstimate = s.estimated;
+        if (s.estimated)
+            Debug.LogWarning($"{MeasureTag} 어깨 기준 측정 실패 ({s.anchorInfo}). 전체 높이 x {fallbackShoulderToTotalRatio:0.000}를 어깨 높이로 " +
+                             "보고 크기를 맞춥니다 (크기 추정값). shoulderBoneName을 지정하거나 shoulderSliceRatio를 키우면 정확해집니다");
+        // 어깨/전체 비율과 k(전체/어깨)는 logMeasurement와 관계없이 남긴다 (대체 비율, 6일차 ShoulderToRigHeight 계수용)
+        Debug.Log($"{MeasureTag} 어깨/전체 {s.ShoulderHeight / Mathf.Max(s.TotalHeight, 1e-6f):0.000}, " +
+                  $"k = 전체/어깨 {s.TotalHeight / Mathf.Max(s.ShoulderHeight, 1e-6f):0.000} " +
+                  $"(어깨 {s.ShoulderHeight * 100f:0.00}, 전체 {s.TotalHeight * 100f:0.00}, 모델 단위 x100) " +
+                  $"[{s.method}]{(s.estimated ? " 추정값" : "")}");
+
+        MeasureTailClearance(s);
 
         var frame = MeasureFrame;
         baseScale = transform.localScale;
@@ -693,6 +919,104 @@ public class GlbRuntimeLoader : MonoBehaviour
         return true;
     }
 
+    // 꼬리 끝 정점 / 몸 정점 판정 기준.
+    // 꼬리 끝이 등에 붙은 모델(Meshy)은 붙은 부분의 메시가 하나로 이어져 있고 그 띠의 정점은 꼬리와 몸 가중치가 섞여 있다.
+    // 예전 기준(끝 뼈 0.5 이상 vs 꼬리 0.01 미만)은 이 띠를 양쪽에서 모두 빼서 붙어 있어도 3.6cm로 나왔다 (12/10 Play).
+    // 지금 기준: 꼬리 끝 쪽 마디(마지막 2개) 가중치 0.5 이상 vs 꼬리 가중치 0.5 미만 = 각 정점을 더 많이 따르는 쪽으로 나눔.
+    // GLB 바인드 포즈 분석: Meshy 0.4% (붙음), SampleDog 11.2% (떨어짐)
+    private const float TailTipMinWeight = 0.5f;
+    private const float BodyMaxTailWeight = 0.5f;
+    private const int TailClearanceMaxRings = 8;   // 안전 거리 x 8까지 정확히 재고, 그보다 멀면 "이상"으로 표시
+
+    // 서 있는 자세에서 꼬리 끝 정점과 몸 정점 사이 최소 거리를 재고,
+    // 몸 길이 대비 tailClearanceSafeRatio보다 가까우면 꼬리 흔들기 폭을 줄인다 (꼬리가 등을 뚫고 지나가는 것 방지).
+    // 꼬리가 몸에 붙는 뿌리 부분은 원래 붙어 있으므로, 꼬리 뿌리에서 첫 마디 길이 안의 몸 정점은 뺀다
+    private void MeasureTailClearance(SizeSample s)
+    {
+        autoTailWagScale = 1f;
+        if (BoneMap == null || BoneMap.TailTipStart == null || s.tailW == null) return;
+
+        float rootSkipSq = s.hasTailRoot ? s.tailFirstSegment * s.tailFirstSegment : 0f;
+        var tips = new List<Vector3>();
+        var body = new List<Vector3>();
+        int skippedNearRoot = 0;
+        for (int i = 0; i < s.points.Count; i++)
+        {
+            var p = s.points[i];
+            if (s.tipW[i] >= TailTipMinWeight) tips.Add(p);
+            else if (s.tailW[i] < BodyMaxTailWeight)
+            {
+                if (rootSkipSq > 0f && (p - s.tailRoot).sqrMagnitude <= rootSkipSq) { skippedNearRoot++; continue; }
+                body.Add(p);
+            }
+        }
+        if (tips.Count == 0 || body.Count == 0)
+        {
+            Debug.LogWarning($"{MeasureTag} 꼬리 끝-등 거리를 잴 수 없습니다 (꼬리 끝 정점 {tips.Count}개, 몸 정점 {body.Count}개). 흔들기 폭은 그대로 둡니다");
+            return;
+        }
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        float bodyLength = Mathf.Max(s.BodyLength, 1e-6f);
+        float cell = Mathf.Max(bodyLength * tailClearanceSafeRatio, 1e-4f);
+        float dist = NearestDistance(tips, body, cell, TailClearanceMaxRings, out bool beyond);
+        sw.Stop();
+
+        float ratio = dist / bodyLength;
+        if (!beyond && ratio < tailClearanceSafeRatio)
+            autoTailWagScale = Mathf.Lerp(tailWagMinScale, 1f, ratio / tailClearanceSafeRatio);
+        string result = autoTailWagScale < 1f ? $"흔들기 폭 x{autoTailWagScale:0.00} 자동 축소" : "흔들기 폭 그대로";
+        string forced = tailWagScaleOverride >= 0f ? $" (tailWagScaleOverride {tailWagScaleOverride:0.00} 강제 적용 중)" : "";
+        string distText = beyond ? $"{dist * 100f:0.0}cm 이상" : $"{dist * 100f:0.0}cm";
+        string tipBones = BoneMap.TailTipSegmentCount > 1 ? $"'{BoneMap.TailTipStart.name}'~'{BoneMap.TailTip.name}'" : $"'{BoneMap.TailTip.name}'";
+        // 거리는 크기 맞추기 전 모델 단위. 스케일 1 기준 cm로 표시하고, 판단은 몸 길이 대비 비율로 한다
+        Debug.Log($"[GlbLoader] 꼬리 끝-등 최소 거리 {distText} (몸 길이의 {ratio * 100f:0.0}%{(beyond ? " 이상" : "")}, 안전 {tailClearanceSafeRatio * 100f:0.0}%) " +
+                  $"→ {result}{forced}. 꼬리 끝 {tipBones} 가중치 {TailTipMinWeight} 이상 정점 {tips.Count}개 x " +
+                  $"몸(꼬리 가중치 {BodyMaxTailWeight} 미만) 정점 {body.Count}개, 꼬리 뿌리 근처 {skippedNearRoot}개 제외, {sw.ElapsedMilliseconds}ms");
+    }
+
+    // a의 점과 b의 점 사이 최소 거리. b를 cell 크기 격자에 넣고 a의 각 점 주변을 고리 모양으로 넓혀 가며 찾는다 (정확한 값).
+    // maxRings 고리 안에 없으면 beyond = true이고 (maxRings - 1) x cell을 돌려준다 (실제 거리는 그 이상)
+    private static float NearestDistance(List<Vector3> a, List<Vector3> b, float cell, int maxRings, out bool beyond)
+    {
+        var grid = new Dictionary<Vector3Int, List<Vector3>>();
+        Vector3Int Key(Vector3 p) => new(Mathf.FloorToInt(p.x / cell), Mathf.FloorToInt(p.y / cell), Mathf.FloorToInt(p.z / cell));
+        foreach (var p in b)
+        {
+            var k = Key(p);
+            if (!grid.TryGetValue(k, out var list)) grid[k] = list = new List<Vector3>();
+            list.Add(p);
+        }
+
+        float bestSq = float.MaxValue;
+        foreach (var p in a)
+        {
+            var c = Key(p);
+            for (int r = 0; r <= maxRings; r++)
+            {
+                // r번째 고리의 점은 적어도 (r - 1) x cell 떨어져 있다. 이미 찾은 값보다 멀면 더 볼 필요 없음
+                float lower = Mathf.Max(0, r - 1) * cell;
+                if (lower * lower >= bestSq) break;
+                for (int x = -r; x <= r; x++)
+                for (int y = -r; y <= r; y++)
+                for (int z = -r; z <= r; z++)
+                {
+                    if (Mathf.Max(Mathf.Abs(x), Mathf.Max(Mathf.Abs(y), Mathf.Abs(z))) != r) continue; // 고리 테두리만
+                    if (!grid.TryGetValue(new Vector3Int(c.x + x, c.y + y, c.z + z), out var list)) continue;
+                    foreach (var q in list)
+                    {
+                        float d = (p - q).sqrMagnitude;
+                        if (d < bestSq) bestSq = d;
+                    }
+                }
+            }
+        }
+        // 고리 maxRings까지 다 봤으므로 (maxRings - 1) x cell 안의 점은 모두 확인됨. 그 안에 없으면 그 이상
+        float limit = (maxRings - 1) * cell;
+        beyond = bestSq > limit * limit;
+        return beyond ? limit : Mathf.Sqrt(bestSq);
+    }
+
     [ContextMenu("크기 측정 로그 출력 (현재 자세)")]
     private void MeasureCurrentPoseFromMenu()
     {
@@ -702,7 +1026,7 @@ public class GlbRuntimeLoader : MonoBehaviour
 
     private void LogModelInfo()
     {
-        var renderers = GetComponentsInChildren<Renderer>(true);
+        var renderers = ModelRoot.GetComponentsInChildren<Renderer>(true);
         Debug.Log($"{MeasureTag} Renderer {renderers.Length}개, Dog localScale {transform.localScale.x:0.#####}, " +
                   $"Dog lossyScale {transform.lossyScale.x:0.#####}, 측정 기준 '{MeasureFrame.name}' lossyScale {MeasureFrame.lossyScale}");
         foreach (var r in renderers)
@@ -719,7 +1043,7 @@ public class GlbRuntimeLoader : MonoBehaviour
         }
 
         // Logcat은 한 줄 길이 제한이 있어서 나눠서 출력
-        var all = GetComponentsInChildren<Transform>(true);
+        var all = ModelRoot.GetComponentsInChildren<Transform>(true);
         const int chunk = 40;
         for (int i = 0; i < all.Length; i += chunk)
         {
@@ -769,7 +1093,7 @@ public class GlbRuntimeLoader : MonoBehaviour
         float groundY = s.groundY;
         float Cm(float y) => (y - groundY) * 100f;
 
-        var rb = GetBounds(GetComponentsInChildren<Renderer>(true));
+        var rb = GetBounds(ModelRoot.GetComponentsInChildren<Renderer>(true));
         float boundsHeight = frame.InverseTransformVector(new Vector3(0f, rb.size.y, 0f)).magnitude;
         float boundsMinY = frame.InverseTransformPoint(rb.min).y;
 
@@ -852,7 +1176,7 @@ public class GlbRuntimeLoader : MonoBehaviour
     private void LogCandidateBones(Transform frame, float groundY, System.Func<Vector3, float> along, float centerAlong)
     {
         var lines = new List<string>();
-        foreach (var t in GetComponentsInChildren<Transform>(true))
+        foreach (var t in ModelRoot.GetComponentsInChildren<Transform>(true))
         {
             var n = t.name.ToLowerInvariant();
             bool match = false;
@@ -891,10 +1215,16 @@ public class GlbRuntimeLoader : MonoBehaviour
 
         // 구간 안에 들어오는 본 표시 (앞다리 뿌리 = 어깨 위치 후보)
         var markers = new Dictionary<int, List<string>>();
-        foreach (var t in GetComponentsInChildren<Transform>(true))
+        var markerBones = new List<Transform>();
+        if (BoneMap != null)
         {
-            if (t.name != "chest" && t.name != "head" && t.name != "frontleg" && t.name != "R_frontleg" &&
-                t.name != "backleg" && t.name != "R_backleg") continue;
+            if (BoneMap.Chest != null) markerBones.Add(BoneMap.Chest);
+            if (BoneMap.Head != null) markerBones.Add(BoneMap.Head);
+            markerBones.AddRange(BoneMap.FrontLegs);
+            markerBones.AddRange(BoneMap.BackLegs);
+        }
+        foreach (var t in markerBones)
+        {
             int bi = Mathf.Clamp((int)((along(frame.InverseTransformPoint(t.position)) - minAlong) / binSize), 0, binCount - 1);
             if (!markers.TryGetValue(bi, out var list)) markers[bi] = list = new List<string>();
             list.Add(t.name);
@@ -917,23 +1247,35 @@ public class GlbRuntimeLoader : MonoBehaviour
                       string.Join("\n  ", lines.GetRange(i, Mathf.Min(chunk, lines.Count - i))));
     }
 
-    // 어깨 위치 기준 본: 지정한 이름 -> 앞다리 뿌리(frontleg, R_frontleg) -> 이름 키워드 순으로 찾는다
+    // 어깨 위치 기준 본: 지정한 이름 -> BoneMap 앞다리 뿌리 -> 이름 키워드 순으로 찾는다
     private List<Transform> FindShoulderAnchors(out string info)
     {
-        var all = GetComponentsInChildren<Transform>(true);
+        var all = ModelRoot.GetComponentsInChildren<Transform>(true);
         var result = new List<Transform>();
-        bool custom = !string.IsNullOrWhiteSpace(shoulderBoneName);
-        var names = custom
-            ? System.Array.ConvertAll(shoulderBoneName.Split(','), n => n.Trim())
-            : DefaultShoulderBones;
-        foreach (var t in all)
-            if (System.Array.IndexOf(names, t.name) >= 0) result.Add(t);
-        if (result.Count > 0)
+        if (debugIgnoreBoneMap)
         {
-            info = $"본 [{string.Join(", ", result.ConvertAll(b => b.name))}]{(custom ? " (지정)" : "")}";
+            info = "debugIgnoreBoneMap: 어깨 기준 본을 일부러 쓰지 않음";
             return result;
         }
-        if (custom) Debug.LogWarning($"{MeasureTag} 지정한 어깨 본 없음: {shoulderBoneName}");
+        bool custom = !string.IsNullOrWhiteSpace(shoulderBoneName);
+        if (custom)
+        {
+            var names = System.Array.ConvertAll(shoulderBoneName.Split(','), n => n.Trim());
+            foreach (var t in all)
+                if (System.Array.IndexOf(names, t.name) >= 0) result.Add(t);
+            if (result.Count > 0)
+            {
+                info = $"본 [{string.Join(", ", result.ConvertAll(b => b.name))}] (지정)";
+                return result;
+            }
+            Debug.LogWarning($"{MeasureTag} 지정한 어깨 본 없음: {shoulderBoneName}");
+        }
+        else if (BoneMap != null && BoneMap.FrontLegs.Count > 0)
+        {
+            result = BoneMap.FrontLegs;
+            info = $"본 [{string.Join(", ", result.ConvertAll(b => b.name))}] (BoneMap {BoneMap.Profile} 앞다리)";
+            return result;
+        }
 
         // 좌우 한 쌍일 수 있으므로 같은 키워드에 걸린 본을 모두 모아 평균 위치를 씀
         foreach (var k in FallbackShoulderKeywords)
@@ -966,7 +1308,8 @@ public class GlbRuntimeLoader : MonoBehaviour
         return false;
     }
 
-    private void CollectVertices(Renderer r, Transform frame, List<Vector3> output, List<float> excludedOut)
+    private void CollectVertices(Renderer r, Transform frame, List<Vector3> output, List<float> excludedOut,
+        List<float> tailOut, List<float> tipOut)
     {
         var mesh = GetSourceMesh(r);
         if (mesh == null) return;
@@ -995,11 +1338,20 @@ public class GlbRuntimeLoader : MonoBehaviour
                 }
             var m = new Matrix4x4[bones.Length];
             var ex = new float[bones.Length];
+            var tail = new float[bones.Length];
+            var tip = new float[bones.Length];
+            // 리그를 알아봤으면 머리/꼬리 역할 뼈로, 아니면 이름 키워드로 제외 판정
+            bool useMap = BoneMap != null && BoneMap.IsKnown && !debugIgnoreBoneMap;
             var keywords = System.Array.ConvertAll(shoulderExcludeBones.Split(','), k => k.Trim());
             for (int i = 0; i < bones.Length; i++)
             {
                 m[i] = toFrame * (bones[i] != null ? bones[i].localToWorldMatrix : r.transform.localToWorldMatrix) * bindposes[i];
-                ex[i] = bones[i] != null && IsExcludedBone(bones[i], keywords) ? 1f : 0f;
+                bool excludedBone = bones[i] != null &&
+                                    (useMap ? BoneMap.IsHeadOrTail(bones[i]) : IsExcludedBone(bones[i], keywords));
+                ex[i] = excludedBone ? 1f : 0f;
+                // 꼬리 가중치는 꼬리 흔들기용이라 debugIgnoreBoneMap과 관계없이 BoneMap 사용 (idle과 같음)
+                tail[i] = bones[i] != null && BoneMap != null && BoneMap.IsTail(bones[i]) ? 1f : 0f;
+                tip[i] = bones[i] != null && BoneMap != null && BoneMap.IsTailTip(bones[i]) ? 1f : 0f;
             }
             for (int i = 0; i < verts.Length; i++)
             {
@@ -1011,6 +1363,10 @@ public class GlbRuntimeLoader : MonoBehaviour
                            m[w.boneIndex3].MultiplyPoint3x4(v) * w.weight3);
                 excludedOut.Add(ex[w.boneIndex0] * w.weight0 + ex[w.boneIndex1] * w.weight1 +
                                 ex[w.boneIndex2] * w.weight2 + ex[w.boneIndex3] * w.weight3);
+                tailOut.Add(tail[w.boneIndex0] * w.weight0 + tail[w.boneIndex1] * w.weight1 +
+                            tail[w.boneIndex2] * w.weight2 + tail[w.boneIndex3] * w.weight3);
+                tipOut.Add(tip[w.boneIndex0] * w.weight0 + tip[w.boneIndex1] * w.weight1 +
+                           tip[w.boneIndex2] * w.weight2 + tip[w.boneIndex3] * w.weight3);
             }
             return;
         }
@@ -1023,6 +1379,8 @@ public class GlbRuntimeLoader : MonoBehaviour
         {
             output.Add(toFrameMesh.MultiplyPoint3x4(v));
             excludedOut.Add(0f);
+            tailOut.Add(0f);
+            tipOut.Add(0f);
         }
     }
 

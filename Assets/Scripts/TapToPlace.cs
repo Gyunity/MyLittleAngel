@@ -47,10 +47,12 @@ public class TapToPlace : MonoBehaviour
     private void Awake()
     {
         dog.Loaded += OnDogLoaded;
+        dog.LoadStarted += OnDogLoadStarted;
     }
     private void OnDestroy()
     {
         dog.Loaded -= OnDogLoaded;
+        dog.LoadStarted -= OnDogLoadStarted;
         if (planeMaterial != null) Destroy(planeMaterial);
     }
 
@@ -94,6 +96,16 @@ public class TapToPlace : MonoBehaviour
             line.startColor = planeLineColor;
             line.endColor = planeLineColor;
         }
+    }
+
+    // 다시 불러오기: 배치를 처음으로 돌린다. 첫 로드와 같은 조건(DogRoot 켜짐)에서 측정하도록 DogRoot를 잠깐 켠다
+    // (꺼진 오브젝트에서는 anim.Sample이 자세를 바꾸지 않을 수 있음). Loaded에서 다시 숨긴다
+    private void OnDogLoadStarted()
+    {
+        placed = false;
+        moving = false;
+        ShowPlanes();
+        dogRoot.gameObject.SetActive(true);
     }
 
     private void OnDogLoaded()
@@ -191,5 +203,11 @@ public class TapToPlace : MonoBehaviour
     {
         foreach(var plane in planeManager.trackables)
             if (plane.gameObject.activeSelf) plane.gameObject.SetActive(false);
+    }
+
+    private void ShowPlanes()
+    {
+        foreach (var plane in planeManager.trackables)
+            if (!plane.gameObject.activeSelf) plane.gameObject.SetActive(true);
     }
 }

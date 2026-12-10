@@ -746,14 +746,19 @@ MonoBehaviour:
   idleBreathAngle: 1.5
   idleHeadYawAngle: 8
   idleHeadPitchAngle: 3
-  idleTailWagAngle: 6
-  logMeasurement: 0
-  shoulderBoneName: 
+  idleTailWagTotalAngle: 30
+  tailClearanceSafeRatio: 0.03
+  tailWagMinScale: 0.25
+  tailWagScaleOverride: -1
+  logMeasurement: 1
+  shoulderBoneName:
   shoulderSliceRatio: 0.025
   shoulderPercentile: 0.98
   shoulderExcludeBones: head,tail
   shoulderExcludeMaxWeight: 0.5
   shoulderNeckSlope: 1
+  fallbackShoulderToTotalRatio: 0.74
+  debugIgnoreBoneMap: 0
   showShoulderMarker: 1
 --- !u!1 &1887360194
 GameObject:
