@@ -182,6 +182,20 @@ Keep the tail's natural shape (a curled tail stays curled), but hold it slightly
 - clavicle 기준 어깨 높이 측정이 맞는지 확인 (줄자 50cm).
 - 그림자와 배치가 모델을 새로 불러온 뒤 다시 초기화되는지 확인.
 
+#### 5일차 결과 (12/11, 시험 모델 job 20261209-064446-b402, 실기기 SM-G781N)
+- 다시 불러오기: 기기에서 DogModelSwitcher로 Sample ↔ Latest dog를 4번 바꿨고 모두 성공했음. 배치 초기화, 걷기, 그림자 크기, 꼬리 흔들기를 눈으로 확인함.
+- DogBoneMap: Meshy 모델은 MeshyQuadruped(꼬리 3개 tail1→tail2→tail_03, 앞 방향 +Z)로, 기본 모델은 SampleDog(꼬리 5개)로 자동 선택됨.
+- walk 매칭: Meshy `Walking`은 매칭됨. 기본 모델(`Armature|Unreal Take|baselayer`)은 매칭되지 않아 첫 클립을 씀 (예전과 같음).
+- 꼬리 끝-등 거리: Meshy 0.2cm(몸 길이의 0.3%) → 흔들기 폭 x0.31(9.4°). 기본 모델 0.9cm(5.2%) → 줄이지 않음.
+- k = 전체/어깨: 기본 모델 1.351, Meshy 1.741.
+  - Meshy의 "전체" 62.6cm는 GLB 메시 높이 50cm보다 커서 확인이 필요함. 원인은 아직 보지 않았고, 걷기 첫 프레임 자세가 원래 자세보다 높아서일 수 있음. A/B/C 세 마리 측정은 아직 하지 않음.
+- 어깨 높이 줄자 (초록 어깨선 기준, 기본값 크기):
+  - 기본 모델: 앱 26.8cm → 줄자 약 30cm
+  - Meshy(clavicle 기준): 앱 36.0cm → 줄자 약 40cm
+  - 두 모델 모두 약 1.11~1.12배로 나와 clavicle 측정만의 문제는 아닌 것으로 보임. 원인(AR 배율, 바닥 평면, 줄자 시차)은 아직 확인하지 않음. 11/27에는 50cm 설정이 줄자 50cm로 맞았음.
+  - 50cm 입력 시험은 높이 입력 UI가 생기는 6일차에 함.
+- 이번 시험에서 하지 않은 것: debugIgnoreBoneMap 대체 방식 확인.
+
 ### 6일차: 생성 화면과 실기기 E2E
 
 - 사진 선택(1~3장, 안내 문구), 어깨 높이 입력, 생성 중 화면(진행률), 오류 화면.
@@ -329,7 +343,7 @@ Keep the tail's natural shape (a curled tail stays curled), but hold it slightly
 
 > 1~2일차로 해결됨: V자 접힘(없음), Meshy 뼈 이름(meshy-rig-bones.md), R2 품질, image-to-image v2 경로·크레딧(6), height_meters 의미(머리 꼭대기까지 전체 높이), rig check 출력 위치(output), balance 경로, 1마리 비용(47), 목록 응답 형태({data, has_more}).
 
-1. walking.glb의 걷기 클립 이름이 "walk"에 매칭되는지 (5일차).
+1. ~~walking.glb의 걷기 클립 이름이 "walk"에 매칭되는지 (5일차).~~ 매칭됨 (`Walking`, 5일차 결과 참고).
 2. 어깨 높이 → height_meters의 k값 (A/B/C 리깅 모델에서 측정, 5일차). 리깅 품질이 크기에 따라 달라지는지.
 3. clavicle 기준 어깨 높이 측정이 맞는지 (5일차, 줄자 50cm).
 4. 생성 GLB가 항상 +Z를 보는지. B는 +Z 확인(2일차 Blender 정렬). 아니라면 회전할 방법이 필요함.

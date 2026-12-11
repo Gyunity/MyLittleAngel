@@ -123,6 +123,7 @@ public class TapToPlace : MonoBehaviour
         var screenPos = pointer.position.ReadValue();
         // 그림자 조절 패널을 누른 건 바닥 터치로 처리하지 않음
         if (DogGroundShadow.IsPointerOverTuningPanel(screenPos)) return;
+        if (DogModelSwitcher.IsPointerOverPanel(screenPos)) return;
         if (!raycastManager.Raycast(screenPos, hits, TrackableType.PlaneWithinPolygon)) return;
 
         var pose = hits[0].pose;
