@@ -199,6 +199,9 @@ namespace MyLittleAngel.Creation.Pipeline
         {
             if (job.State == JobState.Done)
                 throw new InvalidOperationException("이미 완료된 job. 새로 시작하세요");
+            // 정리한 프롬프트(v3a~v3e 등)면 확인 창·단계 지우기 전에 멈춤 (job은 그대로 둠)
+            if (!MeshyDefaults.CanGenerate(job.PromptVersion))
+                throw new InvalidOperationException(MeshyDefaults.CannotGenerateMessage(job.PromptVersion));
             CurrentJob = job;
             var balance = await CheckBalance("다시 만들기", ct);
             if (!await AskSpend("다시 만들기: 리깅용 이미지", StageCost(job, StageNames.ImageToImage), balance, new[] { StageNames.ImageToImage }))
@@ -356,6 +359,9 @@ namespace MyLittleAngel.Creation.Pipeline
 
         async Task<MeshyTask> CreateAndPoll(DogCreationJob job, RunContext ctx, string name, string retryOf, CancellationToken ct)
         {
+            // 이어하기에서 리깅용 이미지를 새로 만들어야 하는데 프롬프트가 정리됐으면, 확인 창·뒤 단계 지우기 전에 멈춤
+            if (name == StageNames.ImageToImage && !MeshyDefaults.CanGenerate(job.PromptVersion))
+                throw new InvalidOperationException(MeshyDefaults.CannotGenerateMessage(job.PromptVersion));
             await EnsureSpend(job, ctx, name, ct);
             var body = BuildRequest(job, name);
             // 이 단계를 새로 만들면 뒤 단계 결과는 입력이 달라져 쓸 수 없음

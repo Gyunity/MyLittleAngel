@@ -926,28 +926,38 @@ public class GlbRuntimeLoader : MonoBehaviour
     // GLB 바인드 포즈 분석: Meshy 0.4% (붙음), SampleDog 11.2% (떨어짐)
     private const float TailTipMinWeight = 0.5f;
     private const float BodyMaxTailWeight = 0.5f;
-    private const int TailClearanceMaxRings = 8;   // 안전 거리 x 8까지 정확히 재고, 그보다 멀면 "이상"으로 표시
+    // 격자 칸 = 안전 거리. 고리 2까지 보면 안전 거리 안쪽은 정확히 재고, 그보다 멀면 "안전 거리 이상"으로 표시.
+    // 배율은 안전 거리보다 가까울 때만 바뀌므로 더 멀리 볼 필요가 없음. 예전 8은 꼬리 끝 정점마다 17^3칸을 봐서
+    // 뒤쪽 제외 후 SampleDog(꼬리 끝 6486개, 3.6cm)가 3.4초 걸렸음 (12/12 Play). 2면 5^3칸
+    private const int TailClearanceMaxRings = 2;
 
     // 서 있는 자세에서 꼬리 끝 정점과 몸 정점 사이 최소 거리를 재고,
     // 몸 길이 대비 tailClearanceSafeRatio보다 가까우면 꼬리 흔들기 폭을 줄인다 (꼬리가 등을 뚫고 지나가는 것 방지).
-    // 꼬리가 몸에 붙는 뿌리 부분은 원래 붙어 있으므로, 꼬리 뿌리에서 첫 마디 길이 안의 몸 정점은 뺀다
+    // 꼬리가 몸에 붙는 뿌리 부분은 원래 붙어 있으므로, 꼬리 뿌리에서 첫 마디 길이 안의 몸 정점은 뺀다.
+    // 꼬리 뿌리보다 뒤쪽(hips→chest 반대 방향)에 있는 몸 정점도 뺀다: 등·엉덩이가 아니라 꼬리 털 속 정점이 몸 뼈를 더 따르는 경우라서
+    // (v3e 12/12 Play: 뿌리 뒤 4.9cm, 위 9.2cm의 '몸' 정점(꼬리 가중치 0.24)이 꼬리 끝과 0.4cm로 잡혀 x0.37 축소. 30도로 흔들어도 육안으로 문제없었음)
     private void MeasureTailClearance(SizeSample s)
     {
         autoTailWagScale = 1f;
         if (BoneMap == null || BoneMap.TailTipStart == null || s.tailW == null) return;
 
         float rootSkipSq = s.hasTailRoot ? s.tailFirstSegment * s.tailFirstSegment : 0f;
+        var fwd = BodyForward(s);
         var tips = new List<Vector3>();
         var body = new List<Vector3>();
-        int skippedNearRoot = 0;
+        var tipIdx = new List<int>();  // s.points 안 인덱스 (가장 가까운 쌍 로그용)
+        var bodyIdx = new List<int>();
+        int skippedNearRoot = 0, skippedBehindRoot = 0;
         for (int i = 0; i < s.points.Count; i++)
         {
             var p = s.points[i];
-            if (s.tipW[i] >= TailTipMinWeight) tips.Add(p);
+            if (s.tipW[i] >= TailTipMinWeight) { tips.Add(p); tipIdx.Add(i); }
             else if (s.tailW[i] < BodyMaxTailWeight)
             {
                 if (rootSkipSq > 0f && (p - s.tailRoot).sqrMagnitude <= rootSkipSq) { skippedNearRoot++; continue; }
+                if (s.hasTailRoot && Vector3.Dot(p - s.tailRoot, fwd) < 0f) { skippedBehindRoot++; continue; }
                 body.Add(p);
+                bodyIdx.Add(i);
             }
         }
         if (tips.Count == 0 || body.Count == 0)
@@ -959,7 +969,7 @@ public class GlbRuntimeLoader : MonoBehaviour
         var sw = System.Diagnostics.Stopwatch.StartNew();
         float bodyLength = Mathf.Max(s.BodyLength, 1e-6f);
         float cell = Mathf.Max(bodyLength * tailClearanceSafeRatio, 1e-4f);
-        float dist = NearestDistance(tips, body, cell, TailClearanceMaxRings, out bool beyond);
+        float dist = NearestDistance(tips, body, cell, TailClearanceMaxRings, out bool beyond, out int nearTip, out int nearBody);
         sw.Stop();
 
         float ratio = dist / bodyLength;
@@ -972,25 +982,66 @@ public class GlbRuntimeLoader : MonoBehaviour
         // 거리는 크기 맞추기 전 모델 단위. 스케일 1 기준 cm로 표시하고, 판단은 몸 길이 대비 비율로 한다
         Debug.Log($"[GlbLoader] 꼬리 끝-등 최소 거리 {distText} (몸 길이의 {ratio * 100f:0.0}%{(beyond ? " 이상" : "")}, 안전 {tailClearanceSafeRatio * 100f:0.0}%) " +
                   $"→ {result}{forced}. 꼬리 끝 {tipBones} 가중치 {TailTipMinWeight} 이상 정점 {tips.Count}개 x " +
-                  $"몸(꼬리 가중치 {BodyMaxTailWeight} 미만) 정점 {body.Count}개, 꼬리 뿌리 근처 {skippedNearRoot}개 제외, {sw.ElapsedMilliseconds}ms");
+                  $"몸(꼬리 가중치 {BodyMaxTailWeight} 미만) 정점 {body.Count}개, 꼬리 뿌리 근처 {skippedNearRoot}개·뿌리보다 뒤쪽 {skippedBehindRoot}개 제외, {sw.ElapsedMilliseconds}ms");
+        if (nearTip >= 0 && nearBody >= 0)
+            LogTailClearancePair(s, tipIdx[nearTip], bodyIdx[nearBody], beyond);
+    }
+
+    // 가장 가까운 꼬리 끝 정점과 몸 정점이 꼬리 뿌리에서 어디에 있는지 (스케일 1 기준 cm, MeasureFrame 로컬).
+    // 앞 = hips→chest 수평 방향, 위 = 프레임 Y, 옆 = 둘에 수직 (+ = 앞을 볼 때 오른쪽)
+    private void LogTailClearancePair(SizeSample s, int tipI, int bodyI, bool beyond)
+    {
+        var fwd = BodyForward(s);
+        var up = Vector3.up;
+        var right = Vector3.Cross(up, fwd);
+
+        var root = s.hasTailRoot ? s.tailRoot : Vector3.zero;
+        string rootName = s.hasTailRoot ? $"꼬리 뿌리 '{BoneMap.Tail[0].name}'" : "원점(꼬리 뿌리 없음)";
+        string Where(Vector3 p)
+        {
+            var d = p - root;
+            return $"뿌리에서 직선 {d.magnitude * 100f:0.0}cm (앞 {Vector3.Dot(d, fwd) * 100f:+0.0;-0.0}, 위 {Vector3.Dot(d, up) * 100f:+0.0;-0.0}, 옆 {Vector3.Dot(d, right) * 100f:+0.0;-0.0}cm)";
+        }
+
+        var tp = s.points[tipI];
+        var bp = s.points[bodyI];
+        Debug.Log($"[GlbLoader] 꼬리 끝-등 가장 가까운 쌍{(beyond ? " (안전 거리 밖, 찾은 범위 안에서 가장 가까운 쌍)" : "")}, 기준 {rootName}, 두 정점 사이 {(tp - bp).magnitude * 100f:0.0}cm\n" +
+                  $"  꼬리 끝 정점 #{tipI}: {Where(tp)}, 꼬리 끝 마디 가중치 {s.tipW[tipI]:0.00}, 꼬리 전체 가중치 {s.tailW[tipI]:0.00}\n" +
+                  $"  몸 정점 #{bodyI}: {Where(bp)}, 꼬리 가중치 {s.tailW[bodyI]:0.00}, 머리/꼬리 가중치 {s.excluded[bodyI]:0.00}\n" +
+                  $"  참고: 꼬리 첫 마디 {s.tailFirstSegment * 100f:0.0}cm (이 반경 안 몸 정점과 뿌리보다 뒤쪽(앞 < 0) 몸 정점은 제외), 몸 길이 {s.BodyLength * 100f:0.0}cm");
+    }
+
+    // 몸 앞 방향 (MeasureFrame 로컬, 수평 단위 벡터): hips→chest. 둘 중 하나가 없으면 몸 길이 축의 + 방향
+    private Vector3 BodyForward(SizeSample s)
+    {
+        var frame = MeasureFrame;
+        Vector3 fwd = Vector3.zero;
+        if (BoneMap.Hips != null && BoneMap.Chest != null)
+            fwd = frame.InverseTransformPoint(BoneMap.Chest.position) - frame.InverseTransformPoint(BoneMap.Hips.position);
+        fwd.y = 0f;
+        if (fwd.sqrMagnitude < 1e-10f) fwd = s.lengthIsX ? Vector3.right : Vector3.forward;
+        return fwd.normalized;
     }
 
     // a의 점과 b의 점 사이 최소 거리. b를 cell 크기 격자에 넣고 a의 각 점 주변을 고리 모양으로 넓혀 가며 찾는다 (정확한 값).
     // maxRings 고리 안에 없으면 beyond = true이고 (maxRings - 1) x cell을 돌려준다 (실제 거리는 그 이상)
-    private static float NearestDistance(List<Vector3> a, List<Vector3> b, float cell, int maxRings, out bool beyond)
+    // bestA, bestB: 가장 가까운 쌍의 a, b 안 인덱스 (beyond여도 찾은 것 중 가장 가까운 쌍, 하나도 못 찾으면 -1)
+    private static float NearestDistance(List<Vector3> a, List<Vector3> b, float cell, int maxRings, out bool beyond, out int bestA, out int bestB)
     {
-        var grid = new Dictionary<Vector3Int, List<Vector3>>();
+        var grid = new Dictionary<Vector3Int, List<int>>();
         Vector3Int Key(Vector3 p) => new(Mathf.FloorToInt(p.x / cell), Mathf.FloorToInt(p.y / cell), Mathf.FloorToInt(p.z / cell));
-        foreach (var p in b)
+        for (int i = 0; i < b.Count; i++)
         {
-            var k = Key(p);
-            if (!grid.TryGetValue(k, out var list)) grid[k] = list = new List<Vector3>();
-            list.Add(p);
+            var k = Key(b[i]);
+            if (!grid.TryGetValue(k, out var list)) grid[k] = list = new List<int>();
+            list.Add(i);
         }
 
         float bestSq = float.MaxValue;
-        foreach (var p in a)
+        bestA = bestB = -1;
+        for (int ai = 0; ai < a.Count; ai++)
         {
+            var p = a[ai];
             var c = Key(p);
             for (int r = 0; r <= maxRings; r++)
             {
@@ -1003,10 +1054,10 @@ public class GlbRuntimeLoader : MonoBehaviour
                 {
                     if (Mathf.Max(Mathf.Abs(x), Mathf.Max(Mathf.Abs(y), Mathf.Abs(z))) != r) continue; // 고리 테두리만
                     if (!grid.TryGetValue(new Vector3Int(c.x + x, c.y + y, c.z + z), out var list)) continue;
-                    foreach (var q in list)
+                    foreach (var bi in list)
                     {
-                        float d = (p - q).sqrMagnitude;
-                        if (d < bestSq) bestSq = d;
+                        float d = (p - b[bi]).sqrMagnitude;
+                        if (d < bestSq) { bestSq = d; bestA = ai; bestB = bi; }
                     }
                 }
             }

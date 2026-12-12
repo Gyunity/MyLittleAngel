@@ -26,7 +26,7 @@ namespace MyLittleAngel.Creation.EditorTools
         static string RunLogPath => Path.Combine(ProjectRoot, "Tools", "meshy-test", "output", "log.json");
         static string DownloadDir => Path.Combine(ProjectRoot, "Temp", "MeshyDebug");
 
-        static readonly string[] ListTypes = { "(전체)", "image-to-image", "multi-image-to-3d", "remesh", "rigging" };
+        static readonly string[] ListTypes = { "(전체)", "image-to-image", "multi-image-to-3d", "remesh", "rig-check", "rig" }; // 목록 API의 type 값 (생성 경로 rigging과 다름)
 
         [Serializable]
         class HistoryEntry
@@ -483,7 +483,14 @@ namespace MyLittleAngel.Creation.EditorTools
 
             var entry = new HistoryEntry { time = DateTime.Now.ToString("MM-dd HH:mm:ss"), endpoint = endpoint, status = "CREATING", note = summary };
             history.Add(entry);
-            SaveHistory();
+            // 요청 전 기록에 실패하면 보내지 않음 (응답을 잃었을 때 찾을 단서가 없으므로). 크레딧은 쓰지 않음.
+            if (!TrySaveHistory(out var preErr))
+            {
+                history.Remove(entry);
+                errorLine = $"작업 기록(history.json) 저장 실패로 POST /{endpoint}를 보내지 않음. 크레딧 안 씀. 다시 누르면 됨.\n{preErr}";
+                statusLine = "요청 안 보냄 (기록 저장 실패)";
+                return;
+            }
             statusLine = $"POST /{endpoint}";
             MeshyCreateResult created;
             try
@@ -493,15 +500,21 @@ namespace MyLittleAngel.Creation.EditorTools
             catch (MeshyException e)
             {
                 entry.status = e.PossiblyCreated ? "NO_RESPONSE(목록 확인)" : $"CREATE_ERROR {e.Kind}";
-                SaveHistory();
+                TrySaveHistory(out _);
                 throw;
             }
+
+            // 요청이 나간 뒤: id를 먼저 화면·콘솔·입력칸에 남기고, 기록 저장은 그다음 (실패해도 예외 없이 계속)
             entry.task_id = created.TaskId;
             entry.status = "CREATED";
-            SaveHistory();
             taskId = created.TaskId;
             statusLine = $"생성됨: {created.TaskId}";
             Debug.Log($"[MeshyDebug] {endpoint} task id: {created.TaskId}");
+            if (!TrySaveHistory(out var postErr))
+            {
+                errorLine = $"요청은 나갔고 작업 id는 {created.TaskId} ({endpoint}). history.json 저장만 실패함 (창에는 남아 있고 다음 저장 때 다시 씀).\n{postErr}";
+                Debug.LogError($"[MeshyDebug] 기록 저장 실패. {endpoint} task id: {created.TaskId}\n{postErr}");
+            }
 
             if (autoPoll) await DoPoll(created.TaskId, created.RetryAfterSec ?? MeshyDefaults.DefaultPollSec);
         }
@@ -536,8 +549,10 @@ namespace MyLittleAngel.Creation.EditorTools
         {
             var h = history.LastOrDefault(x => x.task_id == t.Id);
             if (h == null) return;
+            if (h.status == t.StatusRaw) return; // 폴링마다 다시 쓰지 않음
             h.status = t.StatusRaw;
-            SaveHistory();
+            if (!TrySaveHistory(out var err))
+                Debug.LogWarning($"[MeshyDebug] 상태 기록 저장 실패 ({t.Id} {t.StatusRaw}). 다음 저장 때 다시 씀.\n{err}");
         }
 
         static string PrettyJson(string json)
@@ -559,13 +574,39 @@ namespace MyLittleAngel.Creation.EditorTools
             return new();
         }
 
-        void SaveHistory()
+        /// <summary>
+        /// history.json 저장. 예외를 던지지 않음.
+        /// 예전 SaveHistory는 고정 이름 .tmp를 쓰자마자 File.Replace를 한 번만 시도해서, 백신(MsMpEng) 등이 방금 쓴 .tmp를
+        /// 잠깐 열고 있으면 IOException(sharing violation)으로 바로 실패했음. 창 안 저장은 busy 플래그·메인 스레드라 겹치지 않음.
+        /// 파이프라인 job.json과 같은 AtomicFile(매번 다른 .tmp 이름, 최대 약 2초 재시도)을 쓰고, 그래도 안 되면 직접 덮어씀.
+        /// </summary>
+        bool TrySaveHistory(out string error)
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(HistoryPath));
-            var tmp = HistoryPath + ".tmp";
-            File.WriteAllText(tmp, JsonConvert.SerializeObject(history, Formatting.Indented));
-            if (File.Exists(HistoryPath)) File.Replace(tmp, HistoryPath, null);
-            else File.Move(tmp, HistoryPath);
+            error = null;
+            string json;
+            try { json = JsonConvert.SerializeObject(history, Formatting.Indented); }
+            catch (Exception e) { error = e.Message; return false; }
+
+            try
+            {
+                AtomicFile.WriteAllText(HistoryPath, json);
+                return true;
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+            {
+                // 마지막 수단: 원자적이진 않지만 .tmp를 거치지 않고 바로 씀
+                try
+                {
+                    File.WriteAllText(HistoryPath, json);
+                    Debug.LogWarning($"[MeshyDebug] history.json 교체가 계속 막혀 직접 덮어씀: {e.Message}");
+                    return true;
+                }
+                catch (Exception e2)
+                {
+                    error = $"{e.Message} / 직접 쓰기도 실패: {e2.Message}";
+                    return false;
+                }
+            }
         }
 
         /// <summary>run.js log.json에서 작업 id 목록 (무료 조회 시험용)</summary>

@@ -137,6 +137,14 @@ namespace MyLittleAngel.Creation.EditorTools
                     EditorGUILayout.HelpBox("실제 Meshy 호출: 시작 47, 진행 41, 다시 만들기 6크레딧. 유료 요청마다 확인 창이 뜸.\njob 위치: persistentDataPath/dogs/{id}/", MessageType.Warning);
 
                 DrawPhotoList(3);
+                using (new EditorGUILayout.HorizontalScope())
+                {
+                    if (GUILayout.Button("사진 A(3장) + v3f로 채우기")) FillPhotoSet("A", "v3f", null, "full.jpg", "face.jpg", "clothes.jpg");
+                    // B, C 높이: 12/7 run.js 실행과 같은 값 (run.js RIG_HEIGHT_METERS 0.5, 세 마리 모두)
+                    if (GUILayout.Button("사진 B(닥스훈트) + v3f로 채우기")) FillPhotoSet("B", "v3f", Run0712HeightMeters, "full.png");
+                    if (GUILayout.Button("사진 C(러처) + v3f로 채우기")) FillPhotoSet("C", "v3f", Run0712HeightMeters, "full.png");
+                }
+                EditorGUILayout.LabelField("채우기 버튼은 화면만 바꾸고 요청을 보내지 않음", EditorStyles.miniLabel);
                 rigHeight = EditorGUILayout.FloatField("height_meters (전체 높이)", rigHeight);
                 pipePromptIdx = EditorGUILayout.Popup("프롬프트 (새 job)", pipePromptIdx, MeshyDefaults.R2Prompts.Select(p => p.Label).ToArray());
                 EditorGUILayout.LabelField("다시 만들기·이어하기는 job을 시작한 프롬프트를 그대로 씀", EditorStyles.miniLabel);
@@ -147,7 +155,7 @@ namespace MyLittleAngel.Creation.EditorTools
                         if (GUILayout.Button("시작")) Run("파이프라인 시작", () => DoPipeStart(s));
                     using (new EditorGUI.DisabledScope(job?.State != JobState.AwaitingConfirm))
                         if (GUILayout.Button("진행")) Run("진행", () => Pipe(s).ConfirmAsync(job, cts.Token));
-                    using (new EditorGUI.DisabledScope(job == null || job.State == JobState.Done))
+                    using (new EditorGUI.DisabledScope(job == null || job.State == JobState.Done || !MeshyDefaults.CanGenerate(job.PromptVersion)))
                         if (GUILayout.Button("다시 만들기")) Run("다시 만들기", () => Pipe(s).RegenerateAsync(job, cts.Token));
                     using (new EditorGUI.DisabledScope(job == null))
                         if (GUILayout.Button("이어하기")) Run("이어하기", () => Pipe(s).RunAsync(job, cts.Token));
@@ -264,6 +272,9 @@ namespace MyLittleAngel.Creation.EditorTools
         {
             EditorGUILayout.Space(4);
             EditorGUILayout.LabelField($"job {j.DogId}   {j.State}{(j.Confirmed ? " (확인함)" : "")}   사진 {j.PhotoCount}장   height {j.HeightMeters}   프롬프트 {j.PromptVersion}", EditorStyles.boldLabel);
+            if (!MeshyDefaults.CanGenerate(j.PromptVersion))
+                EditorGUILayout.HelpBox(MeshyDefaults.CannotGenerateMessage(j.PromptVersion) +
+                                        "\n'진행'·'이어하기'(이미 만든 이미지로 3D부터)는 됨.", MessageType.Info);
 
             var pr = s.Progress;
             bool has = s.HasProgress;
@@ -290,6 +301,11 @@ namespace MyLittleAngel.Creation.EditorTools
                 EditorGUILayout.HelpBox(j.LastError.ToString(), j.State == JobState.Paused ? MessageType.Warning : MessageType.Error);
             if (j.State == JobState.Done)
                 EditorGUILayout.LabelField($"모델: {j.ModelFile}", EditorStyles.miniLabel);
+
+            var i2i = j.Stage(StageNames.ImageToImage);
+            if (!s.Fake && i2i.Status == "SUCCEEDED" && i2i.TaskId != null)
+                if (GUILayout.Button("이 job 이미지를 '이전 이미지 고치기'로 (꼬리 털까지 들기, 요청 안 보냄)"))
+                    PrepareFix(j, "tail-fur-fix");
 
             DrawPreviews(j);
         }
@@ -350,6 +366,48 @@ namespace MyLittleAngel.Creation.EditorTools
             {
                 RefreshJobs();
             }
+        }
+
+        /// <summary>12/7 run.js로 A/B/C를 리깅할 때 보낸 height_meters (run.js RIG_HEIGHT_METERS)</summary>
+        const float Run0712HeightMeters = 0.5f;
+
+        /// <summary>Tools/meshy-test/input/{set}의 사진으로 목록을 바꾸고 프롬프트(와 높이)를 고름. 화면만 바꾸고 Meshy 호출은 없음.
+        /// heightMeters가 null이면 높이 칸은 그대로 둠.</summary>
+        void FillPhotoSet(string set, string promptVersion, float? heightMeters, params string[] names)
+        {
+            var dir = Path.Combine(ProjectRoot, "Tools", "meshy-test", "input", set);
+            var files = names.Select(f => Path.Combine(dir, f)).ToList();
+            var missing = files.Where(f => !File.Exists(f)).ToList();
+            if (missing.Count > 0)
+            {
+                errorLine = $"사진 {set} 없음: " + string.Join(", ", missing);
+                return;
+            }
+            photos.Clear();
+            photos.AddRange(files);
+            pipePromptIdx = MeshyDefaults.PromptIndex(promptVersion);
+            if (heightMeters.HasValue) rigHeight = heightMeters.Value;
+            statusLine = $"사진 {set} {files.Count}장({string.Join(", ", names)}) + 프롬프트 {promptVersion}" +
+                         $"{(heightMeters.HasValue ? $" + height_meters {heightMeters.Value}" : "")} 준비됨. '시작'을 누르면 확인 창이 뜸";
+        }
+
+        /// <summary>단계별 탭의 '이전 이미지 고치기'에 이 job의 image-to-image id·모델·수정 프롬프트를 채우고 탭을 옮김. 요청은 보내지 않음.
+        /// 고친 결과는 별도 작업이라 job에는 들어가지 않음.</summary>
+        void PrepareFix(DogCreationJob j, string editVersion)
+        {
+            var idx = Array.FindIndex(StepPrompts, p => p.Version == editVersion);
+            if (idx < 0)
+            {
+                errorLine = $"수정 프롬프트 없음: {editVersion}";
+                return;
+            }
+            i2iFixMode = true;
+            fixInput = j.Stage(StageNames.ImageToImage).TaskId;
+            stepPromptIdx = idx;
+            i2iModel = j.ImageModel ?? MeshyDefaults.ImageModel;
+            showPrompt = true;
+            tab = Tab.Steps;
+            statusLine = $"고치기 준비: job {j.DogId} (프롬프트 {j.PromptVersion}) image-to-image {fixInput}, {i2iModel}, {editVersion}. '고치기 생성'을 누르면 확인 창이 뜸";
         }
 
         void SimulateRestart()
