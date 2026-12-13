@@ -1,12 +1,12 @@
 # 리깅용 이미지 프롬프트 기록
 
-`MeshyDefaults.cs`에서 정리해 뺀 프롬프트의 원문과 결과. 코드에는 v2(비교용), v3f(기본값), 수정 모드 "꼬리 털까지 들기"(tail-fur-fix)만 남아 있다 (2026-12-12).
+`MeshyDefaults.cs`에서 정리해 뺀 프롬프트의 원문과 결과. 코드에는 v2(비교용), v3f(기본값), 수정 모드 "꼬리 털까지 들기"(tail-fur-fix)만 남아 있다 (2026-12-12, 12/13에 시험한 v3g도 정리함).
 
 예전 job.json의 `promptVersion`이 아래 버전이면 job은 그대로 열리고 '진행'·'이어하기'(이미 만든 이미지로 3D부터)도 된다. 리깅용 이미지를 새로 만들어야 하는 경우('다시 만들기' 등)는 프롬프트 원문이 코드에 없어서 유료 요청 전에 멈춘다. 새 job으로 시작하면 된다.
 
 ## 공통 앞 4줄 (R2PromptBase)
 
-v2~v3f 모두 이 4줄로 시작한다 (v3d는 v2 전체로 시작).
+v2~v3g 모두 이 4줄로 시작한다 (v3d는 v2 전체로 시작).
 
 ```
 Using the reference photos of this specific dog, create the same dog standing on all four legs in a neutral pose.
@@ -80,9 +80,26 @@ Keep the exact body proportions and leg length from the photos. Do not make the 
 - A 비숑 (사진 3장, job `20261212-015059-352a`): 이미지 좋음. 3D 꼬리-등 측정이 처음엔 0.4cm로 잡혀 흔들기 x0.37로 줄었지만, 꼬리 털 속 정점(꼬리 가중치 0.24, 꼬리 뿌리 뒤 4.9cm·위 9.2cm)이 '몸'으로 잡힌 것이었다. 30°로 흔들어도 육안으로 문제없음. 꼬리 뿌리보다 뒤쪽 몸 정점을 측정에서 뺀 뒤 3.9cm, x1.
 - B 닥스훈트 (사진 1장): 다리와 목줄 제거는 잘 됨. 곧은 꼬리가 길어지고, 없던 털이 생기고, 위로 말림 → 견종에 맞지 않음. v3f로 바꿈.
 
+### v3g: 등에 얹힌 꼬리도 세워 떼기 (12/13, A·B·D, 채택 안 함)
+
+말린 꼬리 견종 시험용. v3f에서 꼬리 문장만 바꿨고, 옷 문장과 비율 문장은 v3f와 같다. 공통 4줄 다음:
+
+```
+The tail includes all of its long fur and plume. Keep the tail's length, thickness, fur length and color as in the photos, and do not add fur, a plume or a curl that is not there. Even if the tail rests on the back or hips in the photos, lift the whole tail, fur included, so it stands up and away from the body: the fur tips point up and back, not down onto the back. No hair of the tail touches the back, hips or legs; the background is clearly visible between the entire tail and the body.
+Some photos show the dog wearing clothes or accessories. Use those photos only for the face, fur color, fur texture and body proportions. Draw the dog completely bare, with no bandana, scarf, collar, clothing or harness.
+Keep the exact body proportions and leg length from the photos. Do not make the legs longer or the body slimmer than in the photos.
+```
+
+결과 (12/13):
+- A 비숑 (사진 3장): 꼬리 끝이 등에 거의 닿음. v3f보다 나빠짐.
+- B 닥스훈트 (사진 1장): 곧은 꼬리가 위로 들림. 견종에 맞지 않음.
+- D 포메라니안 (사진 1장, height_meters 0.5): 꼬리와 몸 사이에 틈이 생김. 나아짐.
+
+포메는 나아졌지만 A·B가 나빠져 채택하지 않음. 기본값은 v3f 그대로. 관련 계획: 보호자 확인 화면의 '꼬리 떼기' 버튼 (Docs/day6-plan.md).
+
 ### 지금 기본값: v3f
 
-v3e에서 꼬리 문장만 견종 무관하게 바꿈. 원문은 `MeshyDefaults.R2PromptV3f`. A 비숑, B 닥스훈트 둘 다 잘 나와서 12/12 기본값으로 정함.
+v3e에서 꼬리 문장만 견종 무관하게 바꿈. 원문은 `MeshyDefaults.R2PromptV3f`. A 비숑, B 닥스훈트 둘 다 잘 나와서 12/12 기본값으로 정함. v3g 시험(12/13) 뒤에도 기본값 유지.
 
 ## 정리한 수정 모드 프롬프트 (이전 이미지 고치기, input_task_id)
 

@@ -143,6 +143,8 @@ namespace MyLittleAngel.Creation.EditorTools
                     // B, C 높이: 12/7 run.js 실행과 같은 값 (run.js RIG_HEIGHT_METERS 0.5, 세 마리 모두)
                     if (GUILayout.Button("사진 B(닥스훈트) + v3f로 채우기")) FillPhotoSet("B", "v3f", Run0712HeightMeters, "full.png");
                     if (GUILayout.Button("사진 C(러처) + v3f로 채우기")) FillPhotoSet("C", "v3f", Run0712HeightMeters, "full.png");
+                    // D: 말린 꼬리 견종 시험용 포메라니안
+                    if (GUILayout.Button("사진 D(포메) + v3f로 채우기")) FillPhotoSet("D", "v3f", PomHeightMeters, "full.jpg");
                 }
                 EditorGUILayout.LabelField("채우기 버튼은 화면만 바꾸고 요청을 보내지 않음", EditorStyles.miniLabel);
                 rigHeight = EditorGUILayout.FloatField("height_meters (전체 높이)", rigHeight);
@@ -370,6 +372,9 @@ namespace MyLittleAngel.Creation.EditorTools
 
         /// <summary>12/7 run.js로 A/B/C를 리깅할 때 보낸 height_meters (run.js RIG_HEIGHT_METERS)</summary>
         const float Run0712HeightMeters = 0.5f;
+
+        /// <summary>사진 D(포메라니안, 말린 꼬리 시험)에 쓸 height_meters</summary>
+        const float PomHeightMeters = 0.5f;
 
         /// <summary>Tools/meshy-test/input/{set}의 사진으로 목록을 바꾸고 프롬프트(와 높이)를 고름. 화면만 바꾸고 Meshy 호출은 없음.
         /// heightMeters가 null이면 높이 칸은 그대로 둠.</summary>

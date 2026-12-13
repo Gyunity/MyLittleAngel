@@ -8,7 +8,7 @@ namespace MyLittleAngel.Creation.Meshy
     {
         public const string ApiBase = "https://api.meshy.ai/openapi/v2";
 
-        // R2 프롬프트: 앞 4줄은 공통. v3a~v3e와 수정 모드 tail-fix, leg-short는 정리함 (원문과 결과: Docs/prompt-history.md)
+        // R2 프롬프트: 앞 4줄은 공통. v3a~v3e, v3g와 수정 모드 tail-fix, leg-short는 정리함 (원문과 결과: Docs/prompt-history.md)
         const string R2PromptBase =
             "Using the reference photos of this specific dog, create the same dog standing on all four legs in a neutral pose.\n" +
             "Keep the exact coat color, markings, ear shape, face, and body proportions. Do not make the markings symmetric.\n" +
@@ -52,7 +52,7 @@ namespace MyLittleAngel.Creation.Meshy
         };
 
         /// <summary>코드에서 정리한 리깅용 프롬프트 버전. 예전 job.json에 남아 있을 수 있음 (원문: Docs/prompt-history.md)</summary>
-        public static readonly string[] RetiredPromptVersions = { "v3a", "v3b", "v3c", "v3d", "v3e" };
+        public static readonly string[] RetiredPromptVersions = { "v3a", "v3b", "v3c", "v3d", "v3e", "v3g" };
 
         /// <summary>이전 이미지 고치기(input_task_id) 전용. 파이프라인에서는 고르지 않음.
         /// v3d 결과에서 말린 꼬리의 늘어진 털이 엉덩이에 닿던 문제를 고침 (12/12 성공, v3e·v3f 꼬리 문장의 바탕)</summary>
