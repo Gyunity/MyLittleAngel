@@ -2,6 +2,7 @@
 // 지금까지 만든 멀티뷰 이미지(persistentDataPath/dogs/*/preview)를 정답표(Docs/tail-check-answers.csv)와 비교.
 // 유료 호출: '실행' → "N세트, 예상 비용 약 $X" 확인 창에서 '호출'을 눌러야만 요청함. 창을 열거나 목록을 읽는 것은 무료.
 // 결과: Logs/tail-check/{시각}_{모델}_{프롬프트}.csv, .md
+// 정답 고르기(무료): 세트마다 [닿음] [안 닿음] [비우기] → 정답표 answer 칸에 바로 저장. 썸네일을 누르면 창 위쪽에 크게 보기 (←/→ 이전·다음)
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -43,6 +44,7 @@ namespace MyLittleAngel.Creation.EditorTools
         CancellationTokenSource cts;
         bool running;
         string lastResultFile;
+        Row viewing;  // 크게 보기 중인 세트 (null이면 닫힘)
 
         [MenuItem("Tools/Tail Check Test")]
         static void Open() => GetWindow<TailCheckTestWindow>("Tail Check Test").Reload();
@@ -60,6 +62,7 @@ namespace MyLittleAngel.Creation.EditorTools
 
         void Reload()
         {
+            var viewingSet = viewing?.Set;
             rows.Clear();
             foreach (var r in ReadCsv(AnswersPath)) { r.InCsv = true; rows.Add(r); }
             foreach (var s in ScanSets())
@@ -69,6 +72,7 @@ namespace MyLittleAngel.Creation.EditorTools
                 else if (r.Images.Count == 0) r.Images = s.Images;
             }
             foreach (var r in rows) r.Found = r.Images.Count > 0 && r.Images.All(p => File.Exists(Resolve(p)));
+            viewing = rows.FirstOrDefault(r => r.Set == viewingSet && r.Found);
             int noAnswer = rows.Count(r => r.InCsv && !r.Answer.HasValue);
             status = $"{rows.Count}세트 (정답표 {rows.Count(r => r.InCsv)}, 정답 비어 있음 {noAnswer}, 정답표에 없음 {rows.Count(r => !r.InCsv)})";
             Repaint();
@@ -158,6 +162,7 @@ namespace MyLittleAngel.Creation.EditorTools
 
             if (!string.IsNullOrEmpty(status)) EditorGUILayout.LabelField(status, EditorStyles.wordWrappedLabel);
             DrawSummary();
+            DrawViewer();
 
             scroll = EditorGUILayout.BeginScrollView(scroll);
             foreach (var r in rows) DrawRow(r);
@@ -197,11 +202,14 @@ namespace MyLittleAngel.Creation.EditorTools
                     foreach (var p in r.Images.Take(4))
                     {
                         var t = Thumb(Resolve(p));
-                        if (t) GUILayout.Label(t, GUILayout.Width(72), GUILayout.Height(72));
+                        // 썸네일을 누르면 크게 보기
+                        if (t && GUILayout.Button(new GUIContent(t, "크게 보기"), GUIStyle.none, GUILayout.Width(72), GUILayout.Height(72)))
+                            viewing = r;
                     }
                     using (new EditorGUILayout.VerticalScope())
                     {
-                        GUILayout.Label($"정답: {AnswerLabel(r.Answer)}{(string.IsNullOrEmpty(r.Note) ? "" : "   메모: " + r.Note)}", EditorStyles.wordWrappedLabel);
+                        AnswerButtons(r);
+                        if (!string.IsNullOrEmpty(r.Note)) GUILayout.Label($"메모: {r.Note}", EditorStyles.wordWrappedMiniLabel);
                         if (r.Error != null)
                             GUILayout.Label($"오류: {r.Error}", EditorStyles.wordWrappedLabel);
                         else if (r.Ai.HasValue)
@@ -215,6 +223,142 @@ namespace MyLittleAngel.Creation.EditorTools
                     }
                 }
             }
+        }
+
+        /// <summary>[닿음] [안 닿음] [비우기]. 누르면 정답표에 바로 저장. 지금 정답은 색으로 표시</summary>
+        void AnswerButtons(Row r, float height = 20)
+        {
+            using (new EditorGUILayout.HorizontalScope())
+            {
+                GUILayout.Label("정답:", GUILayout.Width(34), GUILayout.Height(height));
+                AnswerButton(r, true, "닿음", height);
+                AnswerButton(r, false, "안 닿음", height);
+                using (new EditorGUI.DisabledScope(!r.Answer.HasValue && string.IsNullOrEmpty(r.AnswerText)))
+                    if (GUILayout.Button("비우기", GUILayout.Width(60), GUILayout.Height(height))) SaveAnswer(r, "");
+                GUILayout.FlexibleSpace();
+            }
+        }
+
+        void AnswerButton(Row r, bool value, string label, float height)
+        {
+            var bg = GUI.backgroundColor;
+            if (r.Answer == value) GUI.backgroundColor = value ? new Color(1f, 0.55f, 0.45f) : new Color(0.5f, 0.85f, 0.55f);
+            var text = r.Answer == value ? "● " + label : label;
+            if (GUILayout.Button(text, GUILayout.Width(80), GUILayout.Height(height)) && r.Answer != value)
+                SaveAnswer(r, label);
+            GUI.backgroundColor = bg;
+        }
+
+        /// <summary>창 안 확대 영역: 세트의 이미지를 나란히 크게. 이전/다음 세트, 정답 버튼. 키보드 ←/→ 로도 넘김</summary>
+        void DrawViewer()
+        {
+            if (viewing == null) return;
+            var list = rows.Where(x => x.Found).ToList();
+            int idx = list.IndexOf(viewing);
+            if (idx < 0) { viewing = null; return; }
+
+            // 넘기기·닫기는 이번 이벤트를 다 그린 뒤에 적용 (중간에 바꾸면 IMGUI 레이아웃이 어긋남)
+            var prev = list[(idx + list.Count - 1) % list.Count];
+            var nextSet = list[(idx + 1) % list.Count];
+            var target = viewing;
+            var e = Event.current;
+            if (e.type == EventType.KeyDown)
+            {
+                if (e.keyCode == KeyCode.LeftArrow) { target = prev; e.Use(); }
+                else if (e.keyCode == KeyCode.RightArrow) { target = nextSet; e.Use(); }
+                else if (e.keyCode == KeyCode.Escape) { target = null; e.Use(); }
+            }
+
+            using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
+            {
+                using (new EditorGUILayout.HorizontalScope())
+                {
+                    if (GUILayout.Button("◀ 이전", GUILayout.Width(70))) target = prev;
+                    GUILayout.Label($"{idx + 1}/{list.Count}  {viewing.Set}  {viewing.Dog}  {viewing.Prompt}", EditorStyles.boldLabel);
+                    GUILayout.FlexibleSpace();
+                    if (GUILayout.Button("다음 ▶", GUILayout.Width(70))) target = nextSet;
+                    if (GUILayout.Button("닫기", GUILayout.Width(50))) target = null;
+                }
+
+                // 이미지 칸: 폭을 장수로 나누고, 높이는 창 높이의 절반까지. 비율은 유지
+                var imgs = viewing.Images;
+                float boxW = (position.width - 30) / Mathf.Max(1, imgs.Count) - 4;
+                float boxH = Mathf.Clamp(position.height * 0.5f, 200, 700);
+                using (new EditorGUILayout.HorizontalScope())
+                {
+                    foreach (var p in imgs)
+                    {
+                        var rect = GUILayoutUtility.GetRect(boxW, boxH, GUILayout.Width(boxW), GUILayout.Height(boxH));
+                        EditorGUI.DrawRect(rect, new Color(0.18f, 0.18f, 0.18f));
+                        var t = Thumb(Resolve(p));
+                        if (t) GUI.DrawTexture(rect, t, ScaleMode.ScaleToFit);
+                        GUI.Label(new Rect(rect.x + 4, rect.y + 2, rect.width, 18), Path.GetFileName(p), EditorStyles.whiteMiniLabel);
+                    }
+                }
+
+                AnswerButtons(viewing, 26);
+                if (!string.IsNullOrEmpty(viewing.Note)) GUILayout.Label($"메모: {viewing.Note}", EditorStyles.wordWrappedLabel);
+                if (viewing.Ai.HasValue)
+                    GUILayout.Label($"AI: {AnswerLabel(viewing.Ai)} · 이유: {viewing.Reason}", EditorStyles.wordWrappedLabel);
+                GUILayout.Label("←/→ 키로 이전·다음, Esc로 닫기 (창을 한 번 클릭한 뒤)", EditorStyles.miniLabel);
+            }
+
+            if (target != viewing)
+            {
+                viewing = target;
+                EditorApplication.delayCall += Repaint;
+            }
+        }
+
+        /// <summary>정답표의 그 세트 줄에서 answer 칸만 바꿔 저장. 다른 줄은 글자 그대로, UTF-8 BOM 유지.
+        /// 정답표에 없는 세트면 줄을 새로 덧붙임</summary>
+        void SaveAnswer(Row r, string answer)
+        {
+            try
+            {
+                if (!File.Exists(AnswersPath)) File.WriteAllText(AnswersPath, string.Join(",", Header) + "\r\n", new UTF8Encoding(true));
+                var text = File.ReadAllText(AnswersPath, Encoding.UTF8).TrimStart('﻿');
+                var nl = text.Contains("\r\n") ? "\r\n" : "\n";
+                var lines = text.Split(new[] { "\r\n", "\n" }, StringSplitOptions.None).ToList();
+                var head = ParseCsvLine(lines[0]).Select(h => h.Trim().ToLowerInvariant()).ToList();
+                int setCol = head.IndexOf("set"), ansCol = head.IndexOf("answer");
+                if (setCol < 0 || ansCol < 0) throw new IOException("정답표 첫 줄에 set·answer 열이 없음");
+
+                bool found = false;
+                for (int i = 1; i < lines.Count; i++)
+                {
+                    if (string.IsNullOrWhiteSpace(lines[i]) || lines[i].TrimStart().StartsWith("#")) continue;
+                    var f = ParseCsvLine(lines[i]);
+                    if (setCol >= f.Count || f[setCol].Trim() != r.Set) continue;
+                    while (f.Count <= ansCol) f.Add("");
+                    f[ansCol] = answer;
+                    lines[i] = string.Join(",", f.Select(Csv));
+                    found = true;
+                    break;
+                }
+                if (!found)
+                {
+                    var f = head.Select(h => h switch
+                    {
+                        "set" => r.Set, "dog" => r.Dog, "prompt" => r.Prompt, "answer" => answer,
+                        "note" => r.Note, "images" => string.Join(";", r.Images), _ => "",
+                    });
+                    int last = lines.Count;
+                    while (last > 1 && string.IsNullOrEmpty(lines[last - 1])) last--;
+                    lines.Insert(last, string.Join(",", f.Select(Csv)));
+                }
+
+                File.WriteAllText(AnswersPath, string.Join(nl, lines), new UTF8Encoding(true));
+                r.AnswerText = answer;
+                r.InCsv = true;
+                status = $"저장: {r.Set} → {(answer == "" ? "비움" : answer)}";
+            }
+            catch (IOException ex)
+            {
+                status = $"정답 저장 실패 ({ex.Message}). 엑셀 등에서 정답표를 열어 두었으면 닫고 다시 눌러 주세요.";
+                Debug.LogWarning($"[TailCheck] {status}");
+            }
+            Repaint();
         }
 
         Texture2D Thumb(string path)

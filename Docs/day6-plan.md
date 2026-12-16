@@ -102,6 +102,7 @@ reason: one short sentence in Korean that names the image and the part, for exam
 **시험 도구** 메뉴 Tools → Tail Check Test (`Creation/Editor/TailCheckTestWindow.cs`)
 - `persistentDataPath/dogs/*/preview/view_n`을 찾아 목록으로 보여 줌 (꼬리 수정본 `fix_view_n`이 있으면 `{id}/fix` 세트로 따로). 썸네일, 정답, AI 답, 이유, 맞음/틀림을 보여 줌.
 - 정답표 `Docs/tail-check-answers.csv`: 열은 `set, dog, prompt, answer, note, images`. answer 칸에 `닿음` / `안 닿음`을 적는다. 비어 있으면 정확도 계산에서 뺀다. images는 persistentDataPath 기준 경로이고 `;`로 나눈다. 엑셀에서 한글이 깨지지 않게 UTF-8 BOM으로 저장했다.
+- 정답 고르기: 세트마다 [닿음] [안 닿음] [비우기] 버튼. 누르면 정답표의 그 줄 answer 칸만 바꿔 바로 저장한다 (다른 줄은 글자 그대로, BOM 유지). 썸네일을 누르면 창 위쪽에 그 세트 이미지를 크게 보여 준다. 이전/다음 버튼과 ←/→ 키로 넘기고, 같은 정답 버튼이 있다.
 - '실행' → "N세트, 예상 비용 약 $X" 확인 창 → '호출'을 눌러야 세트마다 1회 요청. '중지' 버튼이 있다.
 - 결과: `Logs/tail-check/{시각}_claude-haiku-5-5_tc-v1.md`(표·정확도·놓침/헛경보·실제 비용), 같은 이름 `.csv`.
 - 세트 12개 (12/09~12/13): A 송이(비숑) 6, B 닥스훈트 3, C 러처 1, D 포메 2. 강아지는 job 입력 사진의 크기·해시로 맞췄다. v3b 결과는 job에 버전 기록이 없어 12/09 세트 1개로만 남아 있다. 12/12 tail-fur-fix 결과(`01a267cf…`)는 디버그 창 임시 폴더에서 지워져 목록에 없다.
