@@ -159,7 +159,7 @@ reason: one short sentence in Korean about the side view, for example "옆 이�
 
 **tc-v1 확정, 파이프라인 연결 (12/16)**
 - 판정 이유: 놓침 0. 헛경보의 대가는 꼬리 수정 1회(6크레딧)이고, 안 닿은 세트 8개 중 4개에서 일어났으니 1마리 평균 약 +3크레딧이다. 수정 모드는 꼬리 말고는 그대로 둔다.
-- `TailCheckers.ForRealMode()`: 실제 모드 판단기. 에디터는 `ClaudeTailContactChecker(tc-v1)`이고 `.env` 키를 쓴다. 그 밖의 빌드는 지금은 null이라 꼬리 확인 없이 진행한다 (폰 계획은 3장).
+- `TailCheckers.ForRealMode()`: 실제 모드 판단기. 에디터는 `ClaudeTailContactChecker(tc-v1)`이고 `.env` 키를 쓴다. 그 밖의 빌드는 지금은 null이라 꼬리 확인 없이 진행한다 (폰 계획은 3장). → 12/16 오후: `ANTHROPIC_DIRECT_CLIENT` 개발 빌드는 기기 키 파일로 Claude 판단기를 씀 (3장 구현).
 - MeshyDebugWindow 실제 탭: 꼬리 판단이 가짜 선택에서 Claude Haiku tc-v1로 바뀌었다. 키 상태가 창에 보인다. Meshy 유료 확인 창에도 "꼬리 판단: … 1회 약 $0.0005" 줄을 붙였다.
 - 가짜 탭, 생성 화면 가짜 시험, 가짜 점검 31개는 그대로 FakeTailContactChecker를 쓴다.
 - 키가 없거나 판단이 실패하면 job.tailChecks에 "판단 실패: TailCheckException: API 키 없음 …"으로 남기고 수정 없이 진행한다 (크레딧 안 씀). 기존 파이프라인 규칙 그대로다.
@@ -176,7 +176,7 @@ reason: one short sentence in Korean about the side view, for example "옆 이�
   3. 진행 상태: 이미지 만드는 중 → 꼬리 확인 중 → 3D 만드는 중 → 리깅 중 → 완료
   4. 보호자 확인 화면: 괜찮아요 / 다시 만들기
 - 사진 고르기: 에디터는 파일 선택 창. 기기 갤러리(NativeGallery 등)는 아직 정하지 않음. 그 전까지 기기는 `persistentDataPath/input/` 폴더의 사진 목록.
-- 모드: 오늘은 "가짜 시험"(FakeMeshyClient + FakeTailContactChecker, 크레딧 없음)만 에디터 Play에서 끝까지 돌린다. 실제 모드는 비활성.
+- 모드: 오늘은 "가짜 시험"(FakeMeshyClient + FakeTailContactChecker, 크레딧 없음)만 에디터 Play에서 끝까지 돌린다. 실제 모드는 비활성. → 12/16 오후에 실제 모드 연결 (비용 확인 화면 포함, 3장 구현).
 - 한글 폰트: 기기용 한글 폰트는 12/17에 따로 정함. 오늘은 에디터 확인만.
 - 화면 문구는 `CreationStrings`에 모은다 (planning.md 글로벌 준비).
 
@@ -193,14 +193,15 @@ reason: one short sentence in Korean about the side view, for example "옆 이�
 - 가짜 시험 job: 프로젝트 `Temp/MeshyFakeUI/dogs/` (디버그 창 가짜 탭과 따로). '만들기 시작'마다 가짜 서버를 비움.
 - 보호자에게는 꼬리 판단·크레딧을 보이지 않음. 진행 단계 이름 "꼬리 확인 중"만 보임.
 - 완료 뒤 씬에 GlbRuntimeLoader가 있으면 '내 방에 불러오기' (입력한 어깨 높이로 SetShoulderHeightCm 후 LoadAsync).
-- 아직 안 한 것: 실제 모드 연결(비용 확인 화면 포함), 기기 갤러리, 기기 한글 폰트, 오류 화면 디자인.
+- 아직 안 한 것: 기기 갤러리, 기기 한글 폰트, 오류 화면 디자인, 앱을 다시 켰을 때 하던 job 이어하기 (지금은 디버그 창 실제 탭에서만).
+- 실제 모드 연결 (12/16): 3장 "폰 개발 빌드에서 꼬리 판단기 돌리기"의 5번.
 
 ## 3. 실기기 E2E (automation-plan.md 6일차에서 옮김)
 
 - 실기기에서 사진 1장과 3장으로 각각 처음부터 끝까지 생성해 소요 시간, 크레딧, 닮은 정도를 기록 (기획서 6번 검증 항목).
 - 한글 폰트와 실제 모드 연결 뒤에 한다.
 
-### 폰 개발 빌드에서 꼬리 판단기 돌리기 (계획, 12/17 승인 후 구현)
+### 폰 개발 빌드에서 꼬리 판단기 돌리기 (12/16 계획 1~5 승인, 같은 날 구현. 구현 내용은 아래 "구현 (12/16)")
 
 MESHY_DIRECT_CLIENT와 같은 방식이다. 개발 빌드에서만 판단기 코드를 컴파일하고, 키는 APK 밖(기기 저장소 파일)에서 읽는다.
 
@@ -229,3 +230,55 @@ MESHY_DIRECT_CLIENT와 같은 방식이다. 개발 빌드에서만 판단기 코
    3. 사진 1장으로 생성
    4. logcat에서 꼬리 판단 1회와 그 결과를 확인
    5. 확인 화면 → 3D → 리깅 → AR
+
+#### 구현 (12/16)
+
+| 파일 | 바뀐 것 |
+|---|---|
+| `Pipeline/ClaudeTailContactChecker.cs` | `#if UNITY_EDITOR \|\| ANTHROPIC_DIRECT_CLIENT`. 키: 에디터 `.env`, 기기 `persistentDataPath/anthropic.local.json`. 오류 문구에 파일 내용(키)을 넣지 않음 |
+| `Pipeline/TailCheckers.cs` | 같은 조건에서 Claude tc-v1. 기기에서는 `Debug.isDebugBuild`가 아니면 null (심볼이 새도 키 파일을 안 읽는 이중 안전장치). 유료 확인 창 한 줄 `SpendLine()` |
+| `Editor/DevKeyBuildGuard.cs` (새 파일) | 빌드 가드 (`IPreprocessBuildWithReport`, 가장 먼저 실행). 메뉴 `Tools/Dev Build/…` |
+| `UI/DogCreationFlow.cs`, `UI/DogCreationUI.cs`, `UI/CreationStrings.cs` | 생성 화면 실제 모드, 비용 확인 화면 |
+| `Editor/MeshyDebugWindow.Pipeline.cs` | 유료 확인 창의 꼬리 판단 줄을 `TailCheckers.SpendLine()`으로 (내용 같음) |
+| `.gitignore` | `anthropic.local.json`, `**/anthropic.local.json` |
+
+**빌드 가드** — 빌드 시작 때 하나라도 걸리면 `BuildFailedException`으로 멈춘다 (APK를 만들지 않음).
+- Development Build가 아닌데 `MESHY_DIRECT_CLIENT`나 `ANTHROPIC_DIRECT_CLIENT`가 켜져 있음. 심볼은 Player Settings(빌드 대상)와, 있으면 활성 Build Profile의 심볼을 합쳐서 본다.
+- `Assets/StreamingAssets` 또는 `Resources` 폴더 안 파일에 `sk-ant-`, `ANTHROPIC_API_KEY`, `MESHY_API_KEY` 글자가 있음 (GLB 같은 바이너리도 바이트로 검사).
+- Assets 아래에 `.env`나 `*.local.json`이 있음.
+- 메뉴 `Tools/Dev Build/`:
+  - **폰 개발 빌드 설정 (심볼 켜기 + Development Build)**: Android 심볼에 둘을 넣고 Development Build를 켠다 (확인 창 있음).
+  - **출시 설정 (심볼 끄기)**: 둘을 뺀다.
+  - **빌드 가드 점검 (지금 설정, 출시 빌드 가정)**: 빌드 없이 검사 결과만 Console에.
+  - **빌드 가드 자체 시험**: `Temp/BuildGuardSelfTest`에 일부러 걸리는 가짜 Assets 폴더(가짜 `sk-ant-TEST…` 파일, `.env`, `anthropic.local.json`)를 만들어 9가지 경우를 검사하고 지운다. 진짜 Assets는 건드리지 않는다. 기대: `자체 시험: 9/9 통과`.
+- 일부러 걸리게 해 보기 (실제 빌드): 폰 개발 빌드 설정 → Build Settings에서 Development Build만 끄고 Build → Console에 `[BuildGuard] 빌드 중단 … ANTHROPIC_DIRECT_CLIENT 심볼이 켜져 있음`이 나오고 APK가 생기지 않아야 한다. 확인 뒤 Development Build를 다시 켠다.
+
+**생성 화면 실제 모드** (`DogCreationFlow`)
+- 모드: 에디터는 가짜 시험으로 시작하고, 개발 칸의 `실제 모드로` 버튼으로 바꾼다. 폰 개발 빌드(가짜 없음)는 실제 모드로 시작한다. 출시 빌드(심볼 없음)에는 실제 모드가 없다.
+- 실제 모드: `MeshyDirectClient(DevKeyProvider)` (에디터 `.env`, 기기 `meshy.local.json`) + `TailCheckers.ForRealMode()` + job 위치 `persistentDataPath/dogs` (디버그 창 실제 탭과 같은 곳).
+- **비용 확인 화면**: 실제 모드 파이프라인은 `ConfirmSpend`가 항상 있다. 그래서 시작·괜찮아요(3D)·다시 만들기·이어하기의 유료 요청 앞에서 모두 화면이 뜬다. 잔액 확인(GET, 무료)은 확인 전에 한다.
+  - 시작: "최대 53크레딧" (리깅용 이미지 6 + 꼬리 자동 수정 6 + 3D부터 41). 꼬리 판단기가 없는 빌드는 47.
+  - 꼬리 판단 줄: "claude-haiku-5-5/tc-v1 (키 위치) — 이미지 세트당 최대 2회, 1회 약 $0.0005, Anthropic 별도 과금 (Meshy 크레딧 아님)"
+  - 취소: 시작이면 job을 만들지 않고 어깨 높이 화면으로, 괜찮아요·다시 만들기면 확인 화면 그대로. "취소했어요. 유료 요청은 보내지 않았어요."
+  - '잠시 멈추기'를 눌러도 취소와 같다.
+- 개발 칸(실제 모드): Meshy 키 파일 유무, 꼬리 판단기와 키 상태. 키 값은 보이지 않는다.
+- 가짜 시험 모드는 그대로다 (FakeMeshyClient + FakeTailContactChecker, 묻지 않음, `Temp/MeshyFakeUI`).
+- height_meters는 아직 기본값 0.5를 보낸다 (계수 k는 12/17).
+
+#### 폰에서 할 순서 (12/17)
+
+패키지 `com.Gyunity.MyLittleAngel`. 키 파일 자리는 `/sdcard/Android/data/com.Gyunity.MyLittleAngel/files/`이다 (= persistentDataPath, 앱을 한 번 켜야 폴더가 생김). adb는 `F:\Unity\6000.6.8f1\Editor\Data\PlaybackEngines\AndroidPlayer\SDK\platform-tools\adb.exe`이다.
+
+1. **Meshy 결제·잔액 확인**: 웹에서 잔액 53 이상인지 본다 (사진 1장 1회 최대 53, 다시 만들기 1회마다 +6~12).
+2. **키 파일 2개 만들기** (프로젝트 밖, 예: 바탕화면. 커밋하지 않음):
+   - `meshy.local.json` → `{"MESHY_API_KEY":"..."}`
+   - `anthropic.local.json` → `{"ANTHROPIC_API_KEY":"..."}`
+3. **빌드**: `Tools/Dev Build/폰 개발 빌드 설정` → `빌드 가드 점검`(개발 빌드라면: 통과) → Build And Run. Console에 `[BuildGuard] 통과: Development Build, 개발 심볼 [MESHY_DIRECT_CLIENT, ANTHROPIC_DIRECT_CLIENT]`.
+4. **앱을 한 번 켰다 끄고 키 파일 넣기**:
+   - `adb push meshy.local.json /sdcard/Android/data/com.Gyunity.MyLittleAngel/files/`
+   - `adb push anthropic.local.json /sdcard/Android/data/com.Gyunity.MyLittleAngel/files/`
+   - 사진: `adb push 사진.jpg /sdcard/Android/data/com.Gyunity.MyLittleAngel/files/input/`
+5. **앱 실행 → 내 강아지 만들기**: 개발 칸에 `실제 모드`, `Meshy 키 있음 (meshy.local.json)`, `꼬리 판단: claude-haiku-5-5/tc-v1 (키 파일 anthropic.local.json)`이 보이는지 본다.
+6. **사진부터 AR까지**: input 폴더 사진 불러오기 → 어깨 높이 → 만들기 시작 → 비용 확인 화면(최대 53) 진행 → 이미지·꼬리 확인 → 확인 화면 '괜찮아요' → 비용 확인(41) 진행 → 3D·리깅 → 완료 → 내 방에 불러오기 → 바닥 터치.
+7. **logcat**: `[TailCheck] POST …`, `[TailCheck] → …`, `[Pipeline] … 꼬리 판단 …`, 크레딧 줄. 소요 시간, 크레딧, 닮은 정도를 기록한다.
+8. **끝나면**: `Tools/Dev Build/출시 설정 (심볼 끄기)`. 키 파일은 기기에만 둔다 (필요하면 `adb shell rm`으로 지움. 사용자가 직접).

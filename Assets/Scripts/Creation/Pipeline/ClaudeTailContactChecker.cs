@@ -1,4 +1,5 @@
-#if UNITY_EDITOR // 키를 프로젝트 루트 .env에서 읽으므로 에디터 전용. 출시 단계에서는 서버 프록시로 옮김 (Docs/day6-plan.md)
+#if UNITY_EDITOR || ANTHROPIC_DIRECT_CLIENT // 에디터 + 폰 개발 빌드만 (출시 빌드에는 이 코드가 없음. 빌드 가드가 확인). 출시 단계에서는 서버 프록시로 옮김 (Docs/day6-plan.md 3장)
+// 키: 에디터는 프로젝트 루트 .env, 기기 개발 빌드는 persistentDataPath/anthropic.local.json (adb push). APK 안에는 절대 두지 않음.
 // 6일차: Claude Haiku 5.5로 꼬리 붙음 판단. 정면·옆·뒤 이미지를 한 요청에 보내고 JSON {touching, reason}으로 받음.
 // 유료 호출: 이 클래스를 만들기만 해서는 호출하지 않음. CheckAsync를 부를 때만 1회 요청 (자동 재시도 없음).
 // 모델·가격 출처 (12/16 확인): https://platform.claude.com/docs/en/models/haiku-5-5/overview
@@ -126,10 +127,63 @@ reason: one short sentence in Korean about the side view, for example ""옆 이�
 
         // ---------- 키 ----------
 
+        public const string DeviceKeyFileName = "anthropic.local.json";
+
         public static string EnvPath => Path.GetFullPath(Path.Combine(Application.dataPath, "..", ".env"));
 
-        /// <summary>루트 .env의 ANTHROPIC_API_KEY. 호출하지 않고 있는지만 확인할 때도 씀</summary>
+        /// <summary>기기 개발 빌드의 키 파일 {"ANTHROPIC_API_KEY":"..."} (meshy.local.json과 같은 폴더)</summary>
+        public static string DeviceKeyPath => Path.Combine(Application.persistentDataPath, DeviceKeyFileName);
+
+        /// <summary>이 빌드가 키를 읽는 곳 (화면·로그용)</summary>
+        public static string KeySourceLabel =>
+#if UNITY_EDITOR
+            ".env 키";
+#else
+            $"키 파일 {DeviceKeyFileName}";
+#endif
+
+        /// <summary>키 읽기. 에디터: 루트 .env의 ANTHROPIC_API_KEY. 기기: anthropic.local.json. 호출하지 않고 있는지만 확인할 때도 씀</summary>
         public static bool TryGetKey(out string key, out string error)
+        {
+#if UNITY_EDITOR
+            return TryReadEnv(out key, out error);
+#else
+            return TryReadDeviceFile(out key, out error);
+#endif
+        }
+
+#if !UNITY_EDITOR
+        static bool TryReadDeviceFile(out string key, out string error)
+        {
+            key = null;
+            var path = DeviceKeyPath;
+            if (!File.Exists(path))
+            {
+                error = $"API 키 없음: {path} 파일이 없습니다. adb push로 {{\"{KeyName}\":\"...\"}} 파일을 넣어 주세요.";
+                return false;
+            }
+            try
+            {
+                var o = JObject.Parse(File.ReadAllText(path).TrimStart('﻿'));
+                key = ((string)o[KeyName])?.Trim().Trim('"', '\'').Trim();
+            }
+            catch (Exception e)
+            {
+                // 메시지에 파일 내용(키)을 넣지 않음
+                error = $"API 키 파일 읽기 실패: {path} ({e.GetType().Name})";
+                return false;
+            }
+            if (string.IsNullOrEmpty(key))
+            {
+                error = $"API 키 없음: {path}에 {KeyName}가 없거나 비어 있습니다.";
+                return false;
+            }
+            error = null;
+            return true;
+        }
+#endif
+
+        static bool TryReadEnv(out string key, out string error)
         {
             key = null;
             var path = EnvPath;

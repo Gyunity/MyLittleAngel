@@ -78,6 +78,8 @@ crashlytics-build.properties
 .env
 meshy.local.json
 **/meshy.local.json
+anthropic.local.json
+**/anthropic.local.json
 
 # Android signing keys
 *.keystore

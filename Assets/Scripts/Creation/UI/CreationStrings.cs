@@ -61,9 +61,20 @@ namespace MyLittleAngel.Creation.UI
         public const string ErrNotRiggable = "뼈대를 넣기 어려운 모습이에요. 네 다리로 서 있는 사진으로 다시 만들어 주세요.";
         public const string ErrGeneric = "문제가 생겼어요. 이어하기를 눌러 다시 시도해 주세요.";
 
-        // 개발용 (가짜 시험)
+        // 비용 확인 (실제 모드, 개발용 화면. 출시 화면 문구는 결제 방식을 정한 뒤)
+        public const string SpendTitle = "[개발] 유료 요청 확인";
+        public const string SpendGuide = "아래 요청을 보내면 Meshy 크레딧을 씁니다. 실패한 작업은 환불됩니다.";
+        public const string SpendOk = "진행 (크레딧 사용)";
+        public const string SpendCancel = "취소";
+        public const string SpendLowBalance = "잔액이 최대 예상 크레딧보다 적어요";
+        public const string SpendDeclined = "취소했어요. 유료 요청은 보내지 않았어요.";
+
+        // 개발용 (모드)
         public const string DevFakeMode = "가짜 시험 모드 (크레딧 없음)";
-        public const string DevRealDisabled = "실제 모드는 아직 연결 안 함";
+        public const string DevRealMode = "실제 모드 (Meshy 크레딧 사용)";
+        public const string DevToReal = "실제 모드로";
+        public const string DevToFake = "가짜 시험으로";
+        public const string DevRealUnavailable = "이 빌드에는 실제 모드가 없음 (MESHY_DIRECT_CLIENT)";
         public static string DevTail(string label) => $"꼬리 판단: {label}";
         public static string DevStageSec(float s) => $"단계 소요 {s:0.#}초";
     }

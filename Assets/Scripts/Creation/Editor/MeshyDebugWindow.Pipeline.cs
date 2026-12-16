@@ -104,8 +104,7 @@ namespace MyLittleAngel.Creation.EditorTools
         Task<bool> ConfirmSpendDialog(SpendPlan plan)
         {
             var msg = plan.ToString();
-            if (realSlot.Checker != null)
-                msg += $"\n\n꼬리 판단: {realSlot.RealCheckerNote} (이미지 세트당 최대 2회, 1회 약 $0.0005, Anthropic 별도 과금)";
+            msg += "\n\n" + TailCheckers.SpendLine(realSlot.Checker, realSlot.RealCheckerNote);
             if (plan.Balance < plan.Credits) msg += "\n\n! 잔액이 예상 크레딧보다 적음";
             return Task.FromResult(EditorUtility.DisplayDialog("유료 요청 확인 (실제 Meshy)", msg, "진행", "취소"));
         }

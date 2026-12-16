@@ -1,4 +1,4 @@
-// 6일차: 보호자 생성 화면 (uGUI를 코드로 만듦 → 씬 파일을 손으로 고치지 않음). 상태와 흐름은 DogCreationFlow.
+﻿// 6일차: 보호자 생성 화면 (uGUI를 코드로 만듦 → 씬 파일을 손으로 고치지 않음). 상태와 흐름은 DogCreationFlow.
 // 붙이는 법: 메뉴 Tools/Dog Creation/생성 화면 추가 (현재 씬). SampleScene처럼 AR이 없는 씬에서도 가짜 시험이 끝까지 돌아감.
 // 한글 폰트: 오늘은 에디터 확인용으로 OS 폰트(맑은 고딕 등)를 씀. 기기용 폰트는 12/17에 정함 (font 칸에 넣으면 그걸 씀).
 using System;
@@ -129,8 +129,10 @@ namespace MyLittleAngel.Creation.UI
                 case CreationScreen.Confirm: DrawConfirm(); break;
                 case CreationScreen.Done: DrawDone(); break;
                 case CreationScreen.Error: DrawError(); break;
+                case CreationScreen.Spend: DrawSpend(); break;
             }
             if (!string.IsNullOrEmpty(note)) AddText(content, note, 34, FontStyle.Normal, Warn);
+            if (!string.IsNullOrEmpty(flow.Notice)) AddText(content, flow.Notice, 34, FontStyle.Normal, Warn);
             DrawDev();
             drawn = flow.Screen;
         }
@@ -244,7 +246,26 @@ namespace MyLittleAngel.Creation.UI
             AddButton(content, CreationStrings.Restart, () => { note = null; flow.Reset(); }, false, !flow.Busy);
         }
 
-        /// <summary>개발용 칸: 가짜 시험 설정과 꼬리 판단 기록 (보호자 화면에는 나중에 숨김)</summary>
+        /// <summary>실제 모드: 유료 요청 전 비용 확인. 파이프라인이 답을 기다림 (진행 / 취소)</summary>
+        void DrawSpend()
+        {
+            var plan = flow.PendingSpend;
+            AddText(content, CreationStrings.SpendTitle, 56, FontStyle.Bold);
+            AddText(content, CreationStrings.SpendGuide, 34, FontStyle.Normal, Muted);
+            if (plan == null) return;
+            AddText(content, plan.Reason, 36, FontStyle.Bold);
+            AddText(content, $"최대 {plan.Credits}크레딧 · 잔액 {plan.Balance?.ToString() ?? "?"}", 44, FontStyle.Bold, Primary);
+            if (plan.Balance is { } b && b < plan.Credits) AddText(content, CreationStrings.SpendLowBalance, 34, FontStyle.Bold, Warn);
+            AddText(content, "단계: " + string.Join(" → ", plan.Stages), 30, FontStyle.Normal, Muted);
+            if (!string.IsNullOrEmpty(flow.PendingSpendTail)) AddText(content, flow.PendingSpendTail, 30, FontStyle.Normal, Muted);
+            AddText(content, "server_error·timeout은 같은 요청으로 1회 자동 재시도. 꼬리 판단이 실패하면 수정 없이 진행 (크레딧 안 씀).", 26, FontStyle.Normal, Muted);
+
+            var buttons = Row(content, 140);
+            AddButton(buttons, CreationStrings.SpendCancel, () => flow.AnswerSpend(false), false);
+            AddButton(buttons, CreationStrings.SpendOk, () => flow.AnswerSpend(true), true);
+        }
+
+        /// <summary>개발용 칸: 모드, 가짜 시험 설정 또는 실제 모드 키 상태, 꼬리 판단 기록 (보호자 화면에는 나중에 숨김)</summary>
         void DrawDev()
         {
             var box = NewUI("Dev", content);
@@ -256,17 +277,30 @@ namespace MyLittleAngel.Creation.UI
             v.childForceExpandWidth = true;
             v.childForceExpandHeight = false;
 
-            AddText(box, $"[개발] {CreationStrings.DevFakeMode} · {CreationStrings.DevRealDisabled}", 26, FontStyle.Bold, Muted);
-            if (!DogCreationFlow.FakeModeAvailable) AddText(box, "가짜 시험은 에디터에서만 됨", 26, FontStyle.Normal, Warn);
-            var row = Row(box, 80);
-            AddButton(row, CreationStrings.DevTail(flow.TailPresetLabel), flow.NextTailPreset, false, !flow.Busy, 80);
-            AddButton(row, CreationStrings.DevStageSec(flow.FakeStageSeconds), () =>
+            var modeRow = Row(box, 80);
+            AddText(modeRow, $"[개발] {(flow.RealMode ? CreationStrings.DevRealMode : CreationStrings.DevFakeMode)}", 26, FontStyle.Bold, flow.RealMode ? Warn : Muted);
+            if (DogCreationFlow.FakeModeAvailable && DogCreationFlow.RealModeAvailable)
+                AddButton(modeRow, flow.RealMode ? CreationStrings.DevToFake : CreationStrings.DevToReal,
+                    () => { note = null; flow.SetRealMode(!flow.RealMode); }, false, flow.CanSwitchMode, 80, 300);
+
+            if (flow.RealMode)
             {
-                flow.FakeStageSeconds = flow.FakeStageSeconds < 1f ? 2f : flow.FakeStageSeconds < 4f ? 5f : 0.5f;
-                dirty = true;
-                drawn = null;
-            }, false, !flow.Busy, 80, 280); // 폭 고정: 남는 폭을 글자가 긴 꼬리 판단 버튼에 줌
-            AddText(box, "단계 소요는 다음 '만들기 시작'부터 적용", 24, FontStyle.Normal, Muted);
+                AddText(box, flow.RealStatusLine, 24, FontStyle.Normal, Muted);
+            }
+            else
+            {
+                if (!DogCreationFlow.FakeModeAvailable) AddText(box, "가짜 시험은 에디터에서만 됨", 26, FontStyle.Normal, Warn);
+                if (!DogCreationFlow.RealModeAvailable) AddText(box, CreationStrings.DevRealUnavailable, 24, FontStyle.Normal, Muted);
+                var row = Row(box, 80);
+                AddButton(row, CreationStrings.DevTail(flow.TailPresetLabel), flow.NextTailPreset, false, !flow.Busy, 80);
+                AddButton(row, CreationStrings.DevStageSec(flow.FakeStageSeconds), () =>
+                {
+                    flow.FakeStageSeconds = flow.FakeStageSeconds < 1f ? 2f : flow.FakeStageSeconds < 4f ? 5f : 0.5f;
+                    dirty = true;
+                    drawn = null;
+                }, false, !flow.Busy, 80, 280); // 폭 고정: 남는 폭을 글자가 긴 꼬리 판단 버튼에 줌
+                AddText(box, "단계 소요는 다음 '만들기 시작'부터 적용", 24, FontStyle.Normal, Muted);
+            }
 
             var job = flow.Job;
             if (job != null)

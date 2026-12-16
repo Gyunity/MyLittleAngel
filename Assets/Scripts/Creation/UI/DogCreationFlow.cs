@@ -1,6 +1,9 @@
 // 6일차: 보호자 생성 화면의 상태와 흐름 (UI 코드와 분리). DogCreationUI가 그림.
 // 사진 1~3장 → 어깨 높이(cm, 저장만) → 진행(이미지 → 꼬리 확인 → 3D → 리깅 → 완료) → 보호자 확인(괜찮아요 / 다시 만들기).
-// 오늘은 가짜 시험 모드만: FakeMeshyClient(에디터 전용) + FakeTailContactChecker, 크레딧 없음 (Docs/day6-plan.md 2장).
+// 모드 (Docs/day6-plan.md 2장, 3장):
+//   가짜 시험: FakeMeshyClient(에디터 전용) + FakeTailContactChecker, 크레딧 없음, 묻지 않음.
+//   실제: MeshyDirectClient(UNITY_EDITOR || MESHY_DIRECT_CLIENT) + TailCheckers.ForRealMode() (Claude tc-v1, 없으면 꼬리 확인 없이).
+//         유료 요청 전에는 항상 화면의 비용 확인(CreationScreen.Spend)을 거침 (시작 최대 53크레딧 + 꼬리 판단 Anthropic 별도).
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -21,6 +24,7 @@ namespace MyLittleAngel.Creation.UI
         Confirm,
         Done,
         Error,
+        Spend,   // 실제 모드: 유료 요청 전 비용 확인 (파이프라인이 기다림)
     }
 
     public enum CreationStep
@@ -46,13 +50,34 @@ namespace MyLittleAngel.Creation.UI
             (CreationStep.Done, CreationStrings.StepDone),
         };
 
-        /// <summary>6일차: 실제 Meshy 모드는 아직 연결하지 않음 (가짜 시험만)</summary>
+        /// <summary>실제 Meshy 모드: 에디터(.env 키)와 MESHY_DIRECT_CLIENT 개발 빌드(meshy.local.json)만</summary>
+#if UNITY_EDITOR || MESHY_DIRECT_CLIENT
+        public static bool RealModeAvailable => true;
+#else
         public static bool RealModeAvailable => false;
+#endif
 #if UNITY_EDITOR
         public static bool FakeModeAvailable => true;
 #else
         public static bool FakeModeAvailable => false;
 #endif
+
+        /// <summary>실제 모드 (Meshy 크레딧 사용). 에디터는 가짜 시험으로 시작, 기기 개발 빌드는 실제로 시작</summary>
+        public bool RealMode { get; private set; } = !FakeModeAvailable && RealModeAvailable;
+
+        // 실제 모드 꼬리 판단기 (처음 실제 파이프라인을 만들 때 고름)
+        ITailContactChecker realChecker;
+        bool realCheckerMade;
+        public string RealTailNote { get; private set; }
+
+        // 비용 확인 화면 (실제 모드)
+        public SpendPlan PendingSpend { get; private set; }
+        public string PendingSpendTail { get; private set; }
+        TaskCompletionSource<bool> spendTcs;
+        bool spendDeclined;
+
+        /// <summary>화면 안 짧은 안내 (비용 확인에서 취소 등). 다음 작업을 시작하면 지움</summary>
+        public string Notice { get; private set; }
 
         public CreationScreen Screen { get; private set; } = CreationScreen.Photos;
         public readonly List<string> Photos = new();
@@ -81,11 +106,58 @@ namespace MyLittleAngel.Creation.UI
         DogCreationPipeline pipeline;
         CancellationTokenSource cts;
 
-        public string BaseDir { get; }
+        readonly string fakeBaseDir;
+
+        /// <summary>job 위치. 가짜: Temp/MeshyFakeUI. 실제: persistentDataPath (디버그 창 실제 탭과 같은 곳 → 이어하기 목록에 보임)</summary>
+        public string BaseDir => RealMode ? Application.persistentDataPath : fakeBaseDir;
 
         public DogCreationFlow(string baseDir = null)
         {
-            BaseDir = baseDir ?? DefaultFakeBaseDir;
+            fakeBaseDir = baseDir ?? DefaultFakeBaseDir;
+        }
+
+        public bool CanSwitchMode => !Busy && FakeModeAvailable && RealModeAvailable;
+
+        /// <summary>가짜 시험 ↔ 실제. 하던 job은 화면에서만 내려놓음 (폴더는 남김). 사진·어깨 높이는 그대로</summary>
+        public void SetRealMode(bool real)
+        {
+            if (Busy || real == RealMode) return;
+            if (real ? !RealModeAvailable : !FakeModeAvailable) return;
+            RealMode = real;
+            pipeline = null;
+            Job = null;
+            ErrorMessage = null;
+            Notice = null;
+            Debug.Log($"[DogCreationFlow] 모드: {(real ? "실제 (Meshy 크레딧 사용)" : "가짜 시험")}");
+            SetScreen(Screen == CreationScreen.Height ? CreationScreen.Height : CreationScreen.Photos);
+        }
+
+        /// <summary>개발 칸용: 실제 모드의 Meshy 키 위치와 꼬리 판단기 (키 값은 보이지 않음)</summary>
+        public string RealStatusLine
+        {
+            get
+            {
+#if UNITY_EDITOR || MESHY_DIRECT_CLIENT
+                var meshy = new DevKeyProvider().TryGetKey(out _, out var src)
+                    ? $"Meshy 키 있음 ({Path.GetFileName(src)})"
+                    : $"Meshy 키 없음: {src}";
+                EnsureRealChecker();
+                return $"{meshy}\n꼬리 판단: {RealTailNote}";
+#else
+                return "이 빌드에는 실제 모드가 없음 (MESHY_DIRECT_CLIENT 없음)";
+#endif
+            }
+        }
+
+        ITailContactChecker EnsureRealChecker()
+        {
+            if (!realCheckerMade)
+            {
+                realChecker = TailCheckers.ForRealMode(out var note);
+                RealTailNote = note;
+                realCheckerMade = true;
+            }
+            return realChecker;
         }
 
         /// <summary>가짜 시험 job 위치. 에디터: 프로젝트 Temp/MeshyFakeUI (디버그 창 가짜 탭과 따로)</summary>
@@ -185,7 +257,39 @@ namespace MyLittleAngel.Creation.UI
         /// <summary>오류·멈춤 뒤 이어하기</summary>
         public Task ResumeAsync() => RunGuarded(ct => Pipe().RunAsync(Job, ct));
 
-        public void Stop() => cts?.Cancel();
+        public void Stop()
+        {
+            if (spendTcs != null) AnswerSpend(false);
+            cts?.Cancel();
+        }
+
+        // =====================================================================
+        // 비용 확인 (실제 모드: 파이프라인의 모든 유료 요청 앞에서 불림)
+        // =====================================================================
+
+        Task<bool> AskSpendOnScreen(SpendPlan plan)
+        {
+            spendTcs?.TrySetResult(false);
+            PendingSpend = plan;
+            PendingSpendTail = TailCheckers.SpendLine(realChecker, RealTailNote);
+            spendTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            Debug.Log($"[DogCreationFlow] 비용 확인 화면: {plan.Reason}, 최대 {plan.Credits}크레딧 (잔액 {plan.Balance?.ToString() ?? "?"}) / {PendingSpendTail}");
+            SetScreen(CreationScreen.Spend);
+            return spendTcs.Task;
+        }
+
+        /// <summary>비용 확인 화면의 진행(true) / 취소(false)</summary>
+        public void AnswerSpend(bool ok)
+        {
+            var t = spendTcs;
+            if (t == null) return;
+            spendTcs = null;
+            PendingSpend = null;
+            if (!ok) spendDeclined = true;
+            Debug.Log($"[DogCreationFlow] 비용 확인: {(ok ? "진행" : "취소 (유료 요청 안 보냄)")}");
+            SetScreen(CreationScreen.Progress);
+            t.TrySetResult(ok);
+        }
 
         /// <summary>처음 화면으로 (job 폴더는 남김)</summary>
         public void Reset()
@@ -195,6 +299,7 @@ namespace MyLittleAngel.Creation.UI
             Photos.Clear();
             ShoulderCm = null;
             ErrorMessage = null;
+            Notice = null;
             SetScreen(CreationScreen.Photos);
         }
 
@@ -202,11 +307,12 @@ namespace MyLittleAngel.Creation.UI
 
         DogCreationPipeline NewPipeline(bool resetFakeServer)
         {
+            // 실제 모드는 ConfirmSpend가 항상 있음 → 시작·확인(3D)·다시 만들기·이어하기의 모든 유료 요청 앞에서 비용 확인 화면
             var p = new DogCreationPipeline(NewClient(resetFakeServer), new PipelineOptions
             {
                 BaseDir = BaseDir,
-                ConfirmSpend = null,     // 가짜 시험: 묻지 않음 (실제 모드를 붙일 때 화면 확인으로 바꿈)
-                TailChecker = checker,
+                ConfirmSpend = RealMode ? AskSpendOnScreen : null, // 가짜 시험: 묻지 않음
+                TailChecker = RealMode ? EnsureRealChecker() : checker,
             });
             p.Progress += OnProgress;
             p.JobChanged += j =>
@@ -217,16 +323,25 @@ namespace MyLittleAngel.Creation.UI
             return p;
         }
 
-        /// <summary>가짜 서버. 새로 시작할 때만 비움 (이어하기·확인은 같은 서버 상태에서 작업을 재사용)</summary>
+        /// <summary>실제: Meshy 직접 호출 (키: 에디터 .env, 기기 meshy.local.json).
+        /// 가짜: 가짜 서버. 새로 시작할 때만 비움 (이어하기·확인은 같은 서버 상태에서 작업을 재사용)</summary>
         IMeshyClient NewClient(bool reset)
         {
+            if (RealMode)
+            {
+#if UNITY_EDITOR || MESHY_DIRECT_CLIENT
+                return new MeshyDirectClient(new DevKeyProvider());
+#else
+                throw new NotSupportedException("이 빌드에는 Meshy 직접 호출이 없음 (MESHY_DIRECT_CLIENT 없음)");
+#endif
+            }
 #if UNITY_EDITOR
             var f = new FakeMeshyClient(FakeStatePath);
             if (reset)
                 f.Reset(new FakeScenario { StageSeconds = Mathf.Max(0.2f, FakeStageSeconds), RetryAfterSec = 1, LatencyMs = 50 });
             return f;
 #else
-            throw new NotSupportedException("6일차: 생성 화면은 에디터 가짜 시험만 됨 (실제 모드는 아직 연결 안 함)");
+            throw new NotSupportedException("가짜 시험은 에디터에서만 됨");
 #endif
         }
 
@@ -235,13 +350,24 @@ namespace MyLittleAngel.Creation.UI
             if (Busy) return;
             Busy = true;
             ErrorMessage = null;
+            Notice = null;
             CanResume = false;
+            spendDeclined = false;
             cts = new CancellationTokenSource();
             SetScreen(CreationScreen.Progress);
             try
             {
                 await body(cts.Token);
+                // 확인(3D)·다시 만들기에서 취소하면 파이프라인은 조용히 돌아옴 → 확인 화면 그대로
+                if (spendDeclined) Notice = CreationStrings.SpendDeclined;
                 SetScreen(ScreenForJob());
+            }
+            catch (MeshyException e) when (e.Kind == MeshyErrorKind.Canceled && spendDeclined)
+            {
+                // 시작 전 비용 확인에서 취소: job을 만들지 않음 → 어깨 높이 화면으로. 이어하기 중 취소는 job이 멈춤 상태로 남음
+                Notice = CreationStrings.SpendDeclined;
+                if (Job == null) SetScreen(CreationScreen.Height);
+                else SetScreen(ScreenForJob());
             }
             catch (OperationCanceledException)
             {
@@ -343,6 +469,8 @@ namespace MyLittleAngel.Creation.UI
 
         public void Dispose()
         {
+            spendTcs?.TrySetResult(false);
+            spendTcs = null;
             cts?.Cancel();
         }
     }
