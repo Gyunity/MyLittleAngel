@@ -93,6 +93,17 @@ namespace MyLittleAngel.Creation.EditorTools
                 ("19. 결과 URL 계속 깨짐 → 3회 후 실패, .part 없음", BrokenUrlAlways),
                 ("20. 리메시 402 → 중지, 재개 후 완료", Http402ThenResume),
                 ("21. 비용 확인 창에서 취소 → POST 없음", SpendDeclined),
+                // 6일차: 꼬리 판단 → 자동 수정 최대 1회 → 재판단
+                ("22. 꼬리 안 닿음 → 수정 없음, 판단 1회", TailNotTouching),
+                ("23. 꼬리 닿음 → 수정 1회 → 떨어짐, 3D는 수정본에서", TailFixedOk),
+                ("24. 수정 후에도 닿음 → 더 고치지 않고 수정본으로 진행", TailStillTouching),
+                ("25. 꼬리 판단 오류 → 수정 없이 확인 대기", TailCheckError),
+                ("26. 수정 작업 server_error → 재시도 없이 원래 이미지로", TailFixFailed),
+                ("27. 수정 POST 응답 없음 + 목록에 없음 → 다시 보내지 않음", TailFixNoResponse),
+                ("28. 수정 폴링 중 취소 → 재시작 → 같은 수정 작업 이어서 (POST 1)", TailFixCancelResume),
+                ("29. 다시 만들기 → 수정 횟수 0으로, 판단 기록은 세트 번호로 쌓임", TailRegenerate),
+                ("30. 상한 직접 확인: 횟수 1인 job은 수정 POST 없음", TailFixLimitGuard),
+                ("31. 시작 확인 53 (꼬리 판단 있을 때), 잔액 52 → 시작 막힘", TailSpendPlan),
             };
 
             var sb = new StringBuilder("[MeshyPipelineFakeCheck]\n");
@@ -476,6 +487,195 @@ namespace MyLittleAngel.Creation.EditorTools
         }
 
         // =====================================================================
+        // 6일차: 꼬리 판단·자동 수정
+        // =====================================================================
+
+        const FakeTailContactChecker.Answer No = FakeTailContactChecker.Answer.NotTouching,
+            Yes = FakeTailContactChecker.Answer.Touching, Err = FakeTailContactChecker.Answer.Error;
+
+        static FakeTailContactChecker Checker(FakeTailContactChecker.Answer original, FakeTailContactChecker.Answer fixedAnswer) =>
+            new(original, fixedAnswer) { DelayMs = 10 };
+
+        static bool AllFix(IEnumerable<string> files) =>
+            files.Any() && files.All(f => Path.GetFileName(f).StartsWith(DogCreationPipeline.FixPreviewPrefix));
+
+        static async Task TailNotTouching(Scenario s)
+        {
+            var f = NewFake();
+            var c = Checker(No, No);
+            var p = NewPipe(f, checker: c);
+            var job = await p.StartAsync(Photos, 0.5f, default, 42f);
+            s.E(job.State == JobState.AwaitingConfirm, $"확인 대기 ({job.State})");
+            s.E(c.Calls == 1 && job.TailChecks.Count == 1 && job.TailChecks[0].Touching == false, $"판단 1회, 안 닿음 ({c.Calls}, {string.Join(" / ", job.TailChecks)})");
+            s.E(f.Stats.TailFixPosts == 0 && f.Stats.PostsOf(I2I) == 1, $"수정 POST 0 ({f.Stats})");
+            s.E(!job.TailFixUsed && !AllFix(job.PreviewFiles()) && job.PreviewFiles().Length == 3, "미리보기는 원래 이미지 3장");
+            s.E(c.Received[0].Count == 3 && c.Received[0].All(File.Exists), "판단기에 미리보기 3장 경로 전달");
+            s.E(DogCreationJob.Load(job.Dir).ShoulderHeightCm == 42f, "어깨 높이 42cm job.json에 저장");
+
+            var (f2, p2, j2) = Restart(job, c);
+            await p2.RunAsync(j2);
+            s.E(c.Calls == 1 && f2.Stats.TotalPosts == 1, $"재시작 후 이어하기: 다시 판단 안 함, POST 없음 ({c.Calls}, {f2.Stats})");
+            await p2.ConfirmAsync(j2);
+            s.E(j2.State == JobState.Done && f2.InputOf(j2.Stage(Gen).TaskId) == j2.Stage(I2I).TaskId, "완료, 3D 입력은 원래 이미지");
+            s.E(f2.Balance == 977 - 47, $"과금 47 (잔액 {f2.Balance})");
+        }
+
+        static async Task TailFixedOk(Scenario s)
+        {
+            var f = NewFake();
+            var c = Checker(Yes, No);
+            var p = NewPipe(f, checker: c);
+            var job = await p.StartAsync(Photos, 0.5f);
+            s.E(job.State == JobState.AwaitingConfirm, $"확인 대기 ({job.State})");
+            s.E(f.Stats.TailFixPosts == 1 && f.Stats.PostsOf(I2I) == 2, $"수정 POST 1 ({f.Stats})");
+            s.E(f.InputOf(job.Stage(StageNames.TailFix).TaskId) == job.Stage(I2I).TaskId, "수정 입력 = 리깅용 이미지 작업");
+            s.E(c.Calls == 2 && job.TailCheck(1, 1)?.Touching == true && job.TailCheck(1, 2)?.Touching == false,
+                $"판단 2회: 닿음 → 안 닿음 ({string.Join(" / ", job.TailChecks)})");
+            s.E(job.TailFixUsed && job.TailFixAttempts == 1 && AllFix(job.PreviewFiles()), "수정본으로 진행, 미리보기는 fix_");
+            s.E(c.Received[1].All(r => Path.GetFileName(r).StartsWith(DogCreationPipeline.FixPreviewPrefix)), "재판단은 수정본 이미지로");
+
+            await p.ConfirmAsync(job);
+            s.E(job.State == JobState.Done, $"완료 ({job.State})");
+            s.E(f.InputOf(job.Stage(Gen).TaskId) == job.Stage(StageNames.TailFix).TaskId, "3D 입력 = 수정 작업");
+            s.E(f.Balance == 977 - 53 && c.Calls == 2, $"과금 53, 진행 중 다시 판단 안 함 (잔액 {f.Balance}, 판단 {c.Calls})");
+        }
+
+        static async Task TailStillTouching(Scenario s)
+        {
+            var f = NewFake();
+            var c = Checker(Yes, Yes);
+            var p = NewPipe(f, checker: c);
+            var job = await p.StartAsync(Photos, 0.5f);
+            s.E(job.State == JobState.AwaitingConfirm, $"확인 대기 ({job.State})");
+            s.E(f.Stats.TailFixPosts == 1 && job.TailFixAttempts == 1, $"수정 POST 1만 ({f.Stats})");
+            s.E(c.Calls == 2 && job.TailCheck(1, 2)?.Touching == true, $"재판단도 닿음 ({string.Join(" / ", job.TailChecks)})");
+            s.E(job.TailFixUsed && AllFix(job.PreviewFiles()), "수정본으로 진행");
+
+            await p.RunAsync(job);
+            s.E(f.Stats.TailFixPosts == 1 && c.Calls == 2, $"이어하기해도 추가 수정·판단 없음 ({f.Stats})");
+            await p.ConfirmAsync(job);
+            s.E(job.State == JobState.Done && f.InputOf(job.Stage(Gen).TaskId) == job.Stage(StageNames.TailFix).TaskId, "완료, 3D 입력 = 수정 작업");
+        }
+
+        static async Task TailCheckError(Scenario s)
+        {
+            var f = NewFake();
+            var c = Checker(Err, Err);
+            var job = await NewPipe(f, checker: c).StartAsync(Photos, 0.5f);
+            s.E(job.State == JobState.AwaitingConfirm, $"확인 대기 ({job.State})");
+            var r = job.TailCheck(1, 1);
+            s.E(r != null && r.Touching == null && !string.IsNullOrEmpty(r.Error), $"판단 실패 기록 ({r})");
+            s.E(f.Stats.TailFixPosts == 0 && !job.TailFixUsed && job.LastError == null, $"수정 없음, 오류 상태 아님 ({f.Stats})");
+        }
+
+        static async Task TailFixFailed(Scenario s)
+        {
+            var f = NewFake(sc => sc.TailFixFail = "server_error");
+            var c = Checker(Yes, No);
+            var p = NewPipe(f, checker: c);
+            var job = await p.StartAsync(Photos, 0.5f);
+            s.E(job.State == JobState.AwaitingConfirm, $"확인 대기 ({job.State})");
+            s.E(f.Stats.TailFixPosts == 1 && job.Stage(StageNames.TailFix).RetryCount == 0, $"수정 POST 1, 자동 재시도 없음 ({f.Stats})");
+            s.E(!job.TailFixUsed && job.PreviewFiles().Length == 3 && !AllFix(job.PreviewFiles()), "원래 이미지로 진행");
+            s.E(c.Calls == 1 && job.TailCheck(1, 2) == null, $"재판단 안 함 ({c.Calls})");
+            s.E(job.Stage(StageNames.TailFix).Error?.Contains("원래 이미지로 진행") == true, $"수정 단계에 이유 기록 ({job.Stage(StageNames.TailFix).Error})");
+
+            await p.RunAsync(job);
+            s.E(f.Stats.TailFixPosts == 1, $"이어하기: 상한에 걸려 다시 안 보냄 ({f.Stats})");
+            await p.ConfirmAsync(job);
+            s.E(job.State == JobState.Done && f.InputOf(job.Stage(Gen).TaskId) == job.Stage(I2I).TaskId, "완료, 3D 입력 = 원래 이미지");
+        }
+
+        static async Task TailFixNoResponse(Scenario s)
+        {
+            var f = NewFake(sc => sc.TailFixNoResponse = false);
+            var c = Checker(Yes, No);
+            var job = await NewPipe(f, checker: c).StartAsync(Photos, 0.5f);
+            s.E(job.State == JobState.AwaitingConfirm, $"확인 대기 ({job.State})");
+            s.E(f.Stats.TailFixPosts == 1 && f.Stats.Lists >= 1, $"목록 확인 후 다시 안 보냄, 수정 POST 1 ({f.Stats})");
+            s.E(!job.TailFixUsed && job.TailFixAttempts == 1, "원래 이미지로 진행, 횟수 1");
+
+            var (f2, p2, j2) = Restart(job, c);
+            await p2.RunAsync(j2);
+            s.E(f2.Stats.TailFixPosts == 1 && j2.State == JobState.AwaitingConfirm, $"재시작 후에도 다시 안 보냄 ({f2.Stats})");
+        }
+
+        static async Task TailFixCancelResume(Scenario s)
+        {
+            var f = NewFake(sc => sc.StageSeconds = 1.5f);
+            var c = Checker(Yes, No);
+            var p = NewPipe(f, checker: c);
+            var cts = new CancellationTokenSource();
+            DogCreationJob job = null;
+            p.JobChanged += j => job = j;
+            p.Progress += pr =>
+            {
+                if (pr.Stage == StageNames.TailFix && job?.Stage(StageNames.TailFix).TaskId != null && pr.Percent > 70) cts.Cancel();
+            };
+            var ex = await Catch(() => p.StartAsync(Photos, 0.5f, cts.Token));
+            s.E(ex is OperationCanceledException, $"취소 ({ex?.GetType().Name})");
+            var fixId = job?.Stage(StageNames.TailFix).TaskId;
+            s.E(job?.State == JobState.Paused && fixId != null && job.TailFixAttempts == 1, $"Paused, 수정 작업 id 저장, 횟수 1 ({job?.State})");
+
+            var (f2, p2, j2) = Restart(job, c);
+            await p2.RunAsync(j2);
+            s.E(j2.Stage(StageNames.TailFix).Mode == DogCreationPipeline.ModePoll && j2.Stage(StageNames.TailFix).TaskId == fixId,
+                $"같은 수정 작업 이어서 폴링 ({j2.Stage(StageNames.TailFix).Mode})");
+            s.E(f2.Stats.TailFixPosts == 1 && j2.TailFixUsed && j2.State == JobState.AwaitingConfirm, $"수정 POST 1, 수정본으로 확인 대기 ({f2.Stats})");
+            s.E(c.Calls == 2 && j2.TailChecks.Count == 2, $"판단 2회 (1차는 재시작 뒤 다시 안 함) ({c.Calls})");
+        }
+
+        static async Task TailRegenerate(Scenario s)
+        {
+            var f = NewFake();
+            var c = Checker(Yes, Yes);
+            var p = NewPipe(f, checker: c);
+            var job = await p.StartAsync(Photos, 0.5f);
+            s.E(job.ImageSet == 1 && job.TailFixAttempts == 1, $"세트 1, 수정 1회 ({job.ImageSet}, {job.TailFixAttempts})");
+
+            await p.RegenerateAsync(job);
+            s.E(job.State == JobState.AwaitingConfirm && job.ImageSet == 2, $"다시 만들기 → 세트 2 확인 대기 ({job.State}, {job.ImageSet})");
+            s.E(f.Stats.TailFixPosts == 2 && job.TailFixAttempts == 1, $"새 세트에서 수정 1회 더 (전체 2), 세트 안에서는 1 ({f.Stats})");
+            s.E(job.TailChecks.Count == 4 && job.TailChecks.Count(t => t.ImageSet == 1) == 2 && job.TailChecks.Count(t => t.ImageSet == 2) == 2,
+                $"판단 기록 4개 (세트1 2, 세트2 2): {string.Join(" / ", job.TailChecks)}");
+            s.E(job.TailCheck(2, 1)?.ImageTaskId == job.Stage(I2I).TaskId, "세트 2 판단은 새 이미지 작업");
+            s.E(DogCreationJob.Load(job.Dir).TailChecks.Count == 4, "job.json에도 4개");
+        }
+
+        static async Task TailFixLimitGuard(Scenario s)
+        {
+            // 1차 판단이 닿음으로 기록됐는데 수정 단계 기록이 없고 횟수만 1인 job (예: 응답 없음 뒤 기록이 지워진 경우)
+            var f = NewFake();
+            var c = Checker(Yes, No);
+            var job = await NewPipe(f, checker: c).StartAsync(Photos, 0.5f);
+            job.Stages[StageNames.TailFix] = new StageRecord();
+            job.TailFixUsed = false;
+            job.TailChecks.RemoveAll(t => t.Round == 2);
+            job.Save();
+            s.E(job.TailFixAttempts == 1, $"횟수 1 ({job.TailFixAttempts})");
+
+            var (f2, p2, j2) = Restart(job, c);
+            await p2.RunAsync(j2);
+            s.E(f2.Stats.TailFixPosts == 1, $"수정 POST 그대로 1 (더 안 보냄) ({f2.Stats})");
+            s.E(!j2.TailFixUsed && j2.State == JobState.AwaitingConfirm && j2.Stage(StageNames.TailFix).Error?.Contains("세트당") == true,
+                $"원래 이미지로 확인 대기, 상한 이유 기록 ({j2.Stage(StageNames.TailFix).Error})");
+        }
+
+        static async Task TailSpendPlan(Scenario s)
+        {
+            var asked = new List<SpendPlan>();
+            var f = NewFake();
+            var p = NewPipe(f, plan => { asked.Add(plan); return Task.FromResult(true); }, Checker(Yes, No));
+            var job = await p.StartAsync(Photos, 0.5f);
+            s.E(asked.Count == 1 && asked[0].Credits == 53, $"시작 확인 53 ({asked.FirstOrDefault()?.Credits})");
+            s.E(f.Stats.TailFixPosts == 1 && asked.Count == 1, $"자동 수정은 시작 때 받은 확인으로 진행 (추가 확인 없음) ({asked.Count})");
+
+            f = NewFake(balance: 52);
+            var ex = await Catch(() => NewPipe(f, checker: Checker(No, No)).StartAsync(Photos, 0.5f));
+            s.E(ex is MeshyException { Kind: MeshyErrorKind.Credits } && f.Stats.TotalPosts == 0, $"잔액 52 → Credits, POST 0 ({ex?.Message})");
+        }
+
+        // =====================================================================
         // 도움
         // =====================================================================
 
@@ -489,14 +689,14 @@ namespace MyLittleAngel.Creation.EditorTools
             return f;
         }
 
-        static DogCreationPipeline NewPipe(IMeshyClient client, Func<SpendPlan, Task<bool>> confirmSpend = null) =>
-            new(client, new PipelineOptions { BaseDir = BaseDir, DownloadBackoffSec = 0.05f, ConfirmSpend = confirmSpend });
+        static DogCreationPipeline NewPipe(IMeshyClient client, Func<SpendPlan, Task<bool>> confirmSpend = null, ITailContactChecker checker = null) =>
+            new(client, new PipelineOptions { BaseDir = BaseDir, DownloadBackoffSec = 0.05f, ConfirmSpend = confirmSpend, TailChecker = checker });
 
         /// <summary>앱 재시작 흉내: 가짜 서버는 상태 파일에서, job은 job.json에서 다시 읽음</summary>
-        static (FakeMeshyClient, DogCreationPipeline, DogCreationJob) Restart(DogCreationJob job)
+        static (FakeMeshyClient, DogCreationPipeline, DogCreationJob) Restart(DogCreationJob job, ITailContactChecker checker = null)
         {
             var f = new FakeMeshyClient(StatePath);
-            return (f, NewPipe(f), DogCreationJob.Load(job.Dir));
+            return (f, NewPipe(f, checker: checker), DogCreationJob.Load(job.Dir));
         }
 
         static async Task<Exception> Catch(Func<Task> f)

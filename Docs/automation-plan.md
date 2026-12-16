@@ -198,8 +198,7 @@ Keep the tail's natural shape (a curled tail stays curled), but hold it slightly
 
 ### 6일차: 생성 화면과 실기기 E2E
 
-- 사진 선택(1~3장, 안내 문구), 어깨 높이 입력, 생성 중 화면(진행률), 오류 화면.
-- 실기기에서 1장과 3장으로 각각 생성해 닮은 정도와 비용을 비교 (기획서 6번 검증 항목).
+- Docs/day6-plan.md로 대체.
 
 ### 예비 방법: Blender 이식 (기본 경로 아님)
 

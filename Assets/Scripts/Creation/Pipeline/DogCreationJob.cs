@@ -32,7 +32,35 @@ namespace MyLittleAngel.Creation.Pipeline
         public const string RigCheck = "rig-check";
         public const string Rig = "rig";
 
+        /// <summary>6일차: 꼬리 자동 수정 (image-to-image, input_task_id = 리깅용 이미지 작업). 꼬리가 닿았을 때만, 이미지 세트당 최대 1회.
+        /// 선택 단계라 All에는 넣지 않음.</summary>
+        public const string TailFix = "tail-fix";
+        /// <summary>진행 표시용 (Meshy 작업 아님): 비전 AI 꼬리 판단</summary>
+        public const string TailCheck = "tail-check";
+
         public static readonly string[] All = { ImageToImage, MultiImageTo3D, Remesh, RigCheck, Rig };
+        /// <summary>화면 표시 순서 (선택 단계 포함)</summary>
+        public static readonly string[] Display = { ImageToImage, TailFix, MultiImageTo3D, Remesh, RigCheck, Rig };
+    }
+
+    /// <summary>꼬리 판단 1회 기록. 지우지 않고 이미지 세트 번호를 붙여 계속 쌓음.</summary>
+    [Preserve]
+    public class TailCheckRecord
+    {
+        [JsonProperty("imageSet")] public int ImageSet;
+        /// <summary>1: 원래 이미지, 2: 자동 수정본</summary>
+        [JsonProperty("round")] public int Round;
+        /// <summary>판단한 이미지의 작업 id (image-to-image 또는 tail-fix)</summary>
+        [JsonProperty("imageTaskId")] public string ImageTaskId;
+        [JsonProperty("checker")] public string Checker;
+        /// <summary>null이면 판단 실패 (Error 참고)</summary>
+        [JsonProperty("touching")] public bool? Touching;
+        [JsonProperty("reason")] public string Reason;
+        [JsonProperty("error")] public string Error;
+        [JsonProperty("utc")] public string Utc;
+
+        public override string ToString() =>
+            $"세트 {ImageSet} {Round}차 [{Checker}] " + (Touching == null ? $"판단 실패: {Error}" : $"{(Touching.Value ? "닿음" : "안 닿음")}: {Reason}");
     }
 
     public static class StageStatus
@@ -106,6 +134,24 @@ namespace MyLittleAngel.Creation.Pipeline
         [JsonProperty("remeshPath")] public string RemeshPath;
         [JsonProperty("lastError")] public JobError LastError;
 
+        // ---------- 6일차: 꼬리 판단·자동 수정, 어깨 높이 ----------
+        /// <summary>리깅용 이미지 세트 번호. image-to-image를 새로 요청할 때마다 1씩 (다시 만들기, 만료, 자동 재시도)</summary>
+        [JsonProperty("imageSet")] public int ImageSet;
+        /// <summary>지금 이미지 세트에서 보낸 자동 수정 POST 수. POST 직전에 올려 저장. MeshyDefaults.MaxAutoTailFix를 넘지 않음.
+        /// 새 이미지 세트가 되면 0</summary>
+        [JsonProperty("tailFixAttempts")] public int TailFixAttempts;
+        /// <summary>자동 수정본으로 진행 (미리보기·3D 입력이 tail-fix 작업)</summary>
+        [JsonProperty("tailFixUsed")] public bool TailFixUsed;
+        [JsonProperty("tailChecks")] public List<TailCheckRecord> TailChecks = new();
+        /// <summary>보호자가 입력한 어깨 높이(cm). height_meters로 바꾸는 계수 k는 아직 정하지 않아 저장만 함</summary>
+        [JsonProperty("shoulderHeightCm")] public float? ShoulderHeightCm;
+
+        public TailCheckRecord TailCheck(int imageSet, int round) =>
+            TailChecks.LastOrDefault(c => c.ImageSet == imageSet && c.Round == round);
+
+        /// <summary>3D 생성 입력이 되는 이미지 단계</summary>
+        [JsonIgnore] public string BuildImageStage => TailFixUsed ? StageNames.TailFix : StageNames.ImageToImage;
+
         /// <summary>job 폴더 (저장하지 않음, 읽을 때 채움)</summary>
         [JsonIgnore] public string Dir { get; private set; }
         [JsonIgnore] public string JobFile => Path.Combine(Dir, FileName);
@@ -154,6 +200,7 @@ namespace MyLittleAngel.Creation.Pipeline
             job.History ??= new();
             job.PreviewImages ??= new();
             job.Downloads ??= new();
+            job.TailChecks ??= new();
             foreach (var s in StageNames.All) job.Stage(s);
             return job;
         }

@@ -51,6 +51,12 @@ namespace MyLittleAngel.Creation.Meshy
         public bool BrokenUrlAlways;
         /// <summary>다음 목록 조회 1번이 네트워크 오류 (중복 확인 도중 앱이 꺼진 경우 흉내)</summary>
         public bool ListFailOnce;
+
+        // 6일차: 꼬리 자동 수정(image-to-image + input_task_id)에만 주입. 원래 이미지 생성에는 영향 없음
+        /// <summary>수정 작업의 task_error.type. 계속 (null이면 성공)</summary>
+        public string TailFixFail;
+        /// <summary>수정 POST 응답 없음 1번. 값은 서버에 작업이 만들어졌는지</summary>
+        public bool? TailFixNoResponse;
     }
 
     public class FakeStats
@@ -59,12 +65,14 @@ namespace MyLittleAngel.Creation.Meshy
         public int Gets;
         public int Lists;
         public int Balances;
+        /// <summary>image-to-image POST 중 input_task_id가 있는 것 (꼬리 자동 수정). Posts["image-to-image"]에도 들어감</summary>
+        public int TailFixPosts;
 
         [JsonIgnore] public int TotalPosts => Posts.Values.Sum();
         public int PostsOf(string type) => Posts.TryGetValue(type, out var n) ? n : 0;
 
         public override string ToString() =>
-            $"POST {TotalPosts} [{string.Join(", ", Posts.Select(p => $"{p.Key} {p.Value}"))}], GET {Gets}, 목록 {Lists}";
+            $"POST {TotalPosts} [{string.Join(", ", Posts.Select(p => $"{p.Key} {p.Value}"))}{(TailFixPosts > 0 ? $", 그중 꼬리 수정 {TailFixPosts}" : "")}], GET {Gets}, 목록 {Lists}";
     }
 
     public class FakeMeshyClient : IMeshyClient
@@ -155,8 +163,14 @@ namespace MyLittleAngel.Creation.Meshy
         static long Now => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
         // ---------- 생성 ----------
+        /// <summary>input_task_id가 있으면 이전 이미지 고치기 (꼬리 자동 수정): 입력이 성공한 image-to-image인지 확인</summary>
         public Task<MeshyCreateResult> CreateImageToImage(ImageToImageRequest req, CancellationToken ct = default) =>
-            Create(FakeTypes.ImageToImage, "image-to-image", null, null, ct);
+            req.InputTaskId != null
+                ? Create(FakeTypes.ImageToImage, "image-to-image", req.InputTaskId, FakeTypes.ImageToImage, ct, isFix: true)
+                : Create(FakeTypes.ImageToImage, "image-to-image", null, null, ct);
+
+        /// <summary>이 작업의 input_task_id (점검용: 3D 생성이 수정본에서 이어졌는지)</summary>
+        public string InputOf(string taskId) => s.Tasks.FirstOrDefault(t => t.Id == taskId)?.InputTaskId;
         public Task<MeshyCreateResult> CreateMultiImageTo3D(MultiImageTo3DRequest req, CancellationToken ct = default) =>
             Create(FakeTypes.MultiImageTo3D, "multi-image-to-3d", req.InputTaskId, FakeTypes.ImageToImage, ct);
         public Task<MeshyCreateResult> CreateRemesh(RemeshRequest req, CancellationToken ct = default) =>
@@ -166,11 +180,12 @@ namespace MyLittleAngel.Creation.Meshy
         public Task<MeshyCreateResult> CreateRig(RigRequest req, CancellationToken ct = default) =>
             Create(FakeTypes.Rig, "rigging", req.InputTaskId, FakeTypes.Remesh, ct);
 
-        async Task<MeshyCreateResult> Create(string type, string endpoint, string inputTaskId, string inputType, CancellationToken ct)
+        async Task<MeshyCreateResult> Create(string type, string endpoint, string inputTaskId, string inputType, CancellationToken ct, bool isFix = false)
         {
             await Latency(ct);
             var sc = s.Scenario;
             s.Stats.Posts[type] = s.Stats.PostsOf(type) + 1;
+            if (isFix) s.Stats.TailFixPosts++;
             Save();
 
             if (sc.Http402Once.Remove(type))
@@ -197,10 +212,20 @@ namespace MyLittleAngel.Creation.Meshy
                 throw MeshyErrorClassifier.FromHttp(402, "{\"type\":\"payment_required\",\"code\":\"insufficient_credits\",\"message\":\"fake 잔액 부족\"}", endpoint);
 
             string outcome = null;
-            if (sc.FailAlways.TryGetValue(type, out var always)) outcome = always;
-            else if (sc.FailOnce.Remove(type, out var once)) outcome = once;
-
-            var noResponse = sc.PostNoResponse.Remove(type, out var createdOnServer);
+            bool noResponse, createdOnServer;
+            if (isFix)
+            {
+                outcome = sc.TailFixFail;
+                noResponse = sc.TailFixNoResponse.HasValue;
+                createdOnServer = sc.TailFixNoResponse ?? false;
+                sc.TailFixNoResponse = null;
+            }
+            else
+            {
+                if (sc.FailAlways.TryGetValue(type, out var always)) outcome = always;
+                else if (sc.FailOnce.Remove(type, out var once)) outcome = once;
+                noResponse = sc.PostNoResponse.Remove(type, out createdOnServer);
+            }
             FakeTask ft = null;
             if (!noResponse || createdOnServer)
             {

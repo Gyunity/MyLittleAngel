@@ -62,10 +62,16 @@ namespace MyLittleAngel.Creation.Meshy
             "No hair of the tail touches the hips or the back; the background is clearly visible under the entire tail. " +
             "Keep the face, fur, body proportions and everything else exactly the same.";
 
+        public const string TailFurFixVersion = "tail-fur-fix";
+
         public static readonly (string Version, string Label, string Text)[] EditPrompts =
         {
-            ("tail-fur-fix", "꼬리 털까지 들기 (이전 이미지 고치기용)", TailFurFixPrompt),
+            (TailFurFixVersion, "꼬리 털까지 들기 (이전 이미지 고치기용)", TailFurFixPrompt),
         };
+
+        /// <summary>6일차: 꼬리 판단에서 닿았을 때 tail-fur-fix 자동 수정 횟수 상한. 이미지 1세트(image-to-image 생성 1회)당.
+        /// 파이프라인이 POST 직전에 job.tailFixAttempts와 비교함 (Docs/day6-plan.md 1장)</summary>
+        public const int MaxAutoTailFix = 1;
 
         public static int PromptIndex(string version)
         {
@@ -109,6 +115,8 @@ namespace MyLittleAngel.Creation.Meshy
         public const int RigCheckCost = 1;
         public const int RigCost = 5;
         public static int R2TotalCost => ImageToImageCost(ImageModel) + MultiImageTo3DCost + RemeshCost + RigCheckCost + RigCost; // 47
+        /// <summary>꼬리 자동 수정까지 일어날 때 (47 + 6 = 53)</summary>
+        public static int R2MaxCost => R2TotalCost + MaxAutoTailFix * ImageToImageCost(ImageModel);
 
         // 폴링·타임아웃·재시도
         public const int DefaultPollSec = 5;

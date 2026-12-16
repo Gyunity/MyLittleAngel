@@ -33,6 +33,8 @@ namespace MyLittleAngel.Creation.EditorTools
             "리깅 422",
             "walking URL 만료 1회",
             "walking URL 계속 깨짐",
+            "꼬리 수정 server_error (원래 이미지로 진행)",
+            "꼬리 수정 POST 응답 없음 (서버엔 없음)",
         };
 
         /// <summary>탭 하나의 파이프라인 상태 (도메인 리로드 때 사라짐 = 앱 재시작. 이어하기 목록에서 다시 불러옴)</summary>
@@ -45,6 +47,9 @@ namespace MyLittleAngel.Creation.EditorTools
             public bool HasProgress;
             public List<DogCreationJob> Jobs = new();
             public int Pick;
+            /// <summary>꼬리 판단 (실제 비전 AI를 정하기 전까지 두 탭 모두 가짜). 고른 답은 다음 판단부터 바로 적용</summary>
+            public readonly FakeTailContactChecker Checker = new();
+            public int TailPreset;
             public PipeSlot(bool fake) => Fake = fake;
         }
 
@@ -73,6 +78,7 @@ namespace MyLittleAngel.Creation.EditorTools
                 BaseDir = BaseDir(s),
                 PromptVersion = MeshyDefaults.R2Prompts[pipePromptIdx].Version,
                 ConfirmSpend = s.Fake ? null : ConfirmSpendDialog,
+                TailChecker = s.Checker,
             });
             p.Progress += pr =>
             {
@@ -120,7 +126,7 @@ namespace MyLittleAngel.Creation.EditorTools
                 using (new EditorGUILayout.HorizontalScope())
                 {
                     if (GUILayout.Button("앱 재시작 흉내")) SimulateRestart();
-                    if (GUILayout.Button("전체 시나리오 점검 (21개)")) Run("가짜 시나리오 점검", DoFakeCheck);
+                    if (GUILayout.Button("전체 시나리오 점검 (31개)")) Run("가짜 시나리오 점검", DoFakeCheck);
                 }
                 EditorGUILayout.LabelField(pipeCheckLine ?? "", EditorStyles.miniLabel);
             }
@@ -134,7 +140,17 @@ namespace MyLittleAngel.Creation.EditorTools
             using (new EditorGUI.DisabledScope(busy))
             {
                 if (!s.Fake)
-                    EditorGUILayout.HelpBox("실제 Meshy 호출: 시작 47, 진행 41, 다시 만들기 6크레딧. 유료 요청마다 확인 창이 뜸.\njob 위치: persistentDataPath/dogs/{id}/", MessageType.Warning);
+                    EditorGUILayout.HelpBox($"실제 Meshy 호출: 시작 47 (꼬리 자동 수정 시 {MeshyDefaults.R2MaxCost}), 진행 41, 다시 만들기 6 (+수정 6). 유료 요청마다 확인 창이 뜸.\n" +
+                                            "job 위치: persistentDataPath/dogs/{id}/", MessageType.Warning);
+
+                // 꼬리 판단: 실제 비전 AI를 정하기 전까지 가짜 (결과를 여기서 고름)
+                EditorGUI.BeginChangeCheck();
+                s.TailPreset = EditorGUILayout.Popup("꼬리 판단 (가짜)", s.TailPreset, FakeTailContactChecker.Presets.Select(p => p.Label).ToArray());
+                if (EditorGUI.EndChangeCheck()) s.Checker.ApplyPreset(s.TailPreset);
+                EditorGUILayout.LabelField(s.Fake
+                        ? "원래 이미지와 수정본(fix_)에 각각 고른 답을 줌. 이어하기 때 이미 한 판단은 job 기록을 씀"
+                        : $"'닿음'을 고르면 실제 Meshy 꼬리 수정({MeshyDefaults.ImageToImageCost(MeshyDefaults.ImageModel)}크레딧)이 나감. 세트당 최대 {MeshyDefaults.MaxAutoTailFix}회",
+                    EditorStyles.wordWrappedMiniLabel);
 
                 DrawPhotoList(3);
                 using (new EditorGUILayout.HorizontalScope())
@@ -214,16 +230,17 @@ namespace MyLittleAngel.Creation.EditorTools
             }
             EditorGUILayout.LabelField($"현재: 소요 {sc.StageSeconds}초, 실패1회[{string.Join(",", sc.FailOnce.Keys)}] 실패계속[{string.Join(",", sc.FailAlways.Keys)}] " +
                 $"응답없음[{string.Join(",", sc.PostNoResponse.Keys)}] 402[{string.Join(",", sc.Http402Once)}] riggable={!sc.NotRiggable} 422={sc.RigPoseFailed422} " +
-                $"URL깨짐={sc.BrokenUrlType ?? "-"}{(sc.BrokenUrlAlways ? "(계속)" : "")} 목록실패={sc.ListFailOnce}", EditorStyles.wordWrappedMiniLabel);
+                $"URL깨짐={sc.BrokenUrlType ?? "-"}{(sc.BrokenUrlAlways ? "(계속)" : "")} 목록실패={sc.ListFailOnce} " +
+                $"꼬리수정실패={sc.TailFixFail ?? "-"} 꼬리수정응답없음={(sc.TailFixNoResponse.HasValue ? sc.TailFixNoResponse.ToString() : "-")}", EditorStyles.wordWrappedMiniLabel);
 
             using (new EditorGUILayout.HorizontalScope())
             {
-                expireStageIdx = EditorGUILayout.Popup("작업 만료", expireStageIdx, StageNames.All);
+                expireStageIdx = EditorGUILayout.Popup("작업 만료", expireStageIdx, StageNames.Display);
                 var job = fakeSlot.Job;
-                using (new EditorGUI.DisabledScope(job?.Stage(StageNames.All[expireStageIdx]).TaskId == null))
+                using (new EditorGUI.DisabledScope(job?.Stage(StageNames.Display[expireStageIdx]).TaskId == null))
                     if (GUILayout.Button("현재 job의 이 단계 만료", GUILayout.Width(160)))
                     {
-                        var id = job.Stage(StageNames.All[expireStageIdx]).TaskId;
+                        var id = job.Stage(StageNames.Display[expireStageIdx]).TaskId;
                         Fake.ExpireTask(id);
                         statusLine = $"가짜 작업 만료: {id}. '이어하기'로 확인";
                     }
@@ -239,6 +256,8 @@ namespace MyLittleAngel.Creation.EditorTools
             sc.Http402Once.Clear();
             sc.NotRiggable = sc.RigPoseFailed422 = sc.BrokenUrlAlways = sc.ListFailOnce = false;
             sc.BrokenUrlType = null;
+            sc.TailFixFail = null;
+            sc.TailFixNoResponse = null;
             sc.StageSeconds = Mathf.Max(0.1f, fakeSeconds);
             sc.RetryAfterSec = 1;
             sc.LatencyMs = 50;
@@ -256,6 +275,8 @@ namespace MyLittleAngel.Creation.EditorTools
                 case 9: sc.RigPoseFailed422 = true; break;
                 case 10: sc.BrokenUrlType = FakeTypes.Rig; break;
                 case 11: sc.BrokenUrlType = FakeTypes.Rig; sc.BrokenUrlAlways = true; break;
+                case 12: sc.TailFixFail = "server_error"; break;
+                case 13: sc.TailFixNoResponse = false; break;
             }
 
             if (reset)
@@ -288,15 +309,25 @@ namespace MyLittleAngel.Creation.EditorTools
             Bar(preview, $"리깅용 이미지 {preview:0}%{(has && pr.Phase == PipelinePhase.Preview ? "  " + msg : "")}");
             Bar(build, $"3D·리깅 {build:0}%{(has && pr.Phase == PipelinePhase.Build ? "  " + msg : "")}");
 
-            foreach (var name in StageNames.All)
+            foreach (var name in StageNames.Display)
             {
                 var r = j.Stage(name);
+                if (name == StageNames.TailFix && r.IsEmpty && j.TailFixAttempts == 0) continue;
                 var id = r.TaskId == null ? "-" : r.TaskId.Length > 12 ? r.TaskId.Substring(0, 12) : r.TaskId;
                 var line = $"{name,-18} {r.Mode ?? "-",-6} {id,-13} {r.Status ?? "-"} {r.Progress}%";
                 if (r.RetryCount > 0) line += $"  재시도(이전 {r.RetryOf})";
                 if (r.Error != null) line += $"  ! {r.Error}";
                 EditorGUILayout.LabelField(line, EditorStyles.miniLabel);
             }
+            if (j.TailChecks.Count > 0 || j.TailFixAttempts > 0)
+            {
+                EditorGUILayout.LabelField($"꼬리: 이미지 세트 {j.ImageSet}, 자동 수정 {j.TailFixAttempts}/{MeshyDefaults.MaxAutoTailFix}회, " +
+                                           $"3D 입력 {(j.TailFixUsed ? "수정본" : "원래 이미지")}", EditorStyles.miniLabel);
+                foreach (var c in j.TailChecks.AsEnumerable().Reverse().Take(6))
+                    EditorGUILayout.LabelField("  " + c, EditorStyles.wordWrappedMiniLabel);
+            }
+            if (j.ShoulderHeightCm.HasValue)
+                EditorGUILayout.LabelField($"어깨 높이 {j.ShoulderHeightCm}cm (저장만, height_meters 변환 전)", EditorStyles.miniLabel);
             if (j.Riggable == false)
                 EditorGUILayout.LabelField($"riggable=false  reasons [{string.Join(", ", j.RigReasons ?? new List<string>())}]", EditorStyles.miniLabel);
             if (j.LastError != null)
@@ -335,7 +366,8 @@ namespace MyLittleAngel.Creation.EditorTools
             }
             if (previewTex.Length == 0) return;
 
-            EditorGUILayout.LabelField(j.State == JobState.AwaitingConfirm ? "리깅용 이미지 확인: '진행' 또는 '다시 만들기'" : "리깅용 이미지", EditorStyles.miniBoldLabel);
+            var which = j.TailFixUsed ? " (꼬리 자동 수정본)" : "";
+            EditorGUILayout.LabelField(j.State == JobState.AwaitingConfirm ? $"리깅용 이미지{which} 확인: '진행' 또는 '다시 만들기'" : $"리깅용 이미지{which}", EditorStyles.miniBoldLabel);
             using (new EditorGUILayout.HorizontalScope())
             {
                 foreach (var t in previewTex)

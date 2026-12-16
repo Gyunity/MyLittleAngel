@@ -4,6 +4,9 @@
 //   한 단계를 새로 요청하면 뒤 단계도 모두 새로 요청 (입력이 달라지므로).
 //   FAILED가 server_error/timeout/service_unavailable이면 같은 요청으로 1회 다시 생성.
 // 새로 넣은 것: POST 응답을 못 받으면 다시 보내기 전에 작업 목록에서 같은 종류의 최근 작업을 확인 (이중 과금 방지).
+// 6일차: 리깅용 이미지 → 꼬리 판단 → 닿았으면 tail-fur-fix 자동 수정 (이미지 세트당 최대 1회) → 재판단 → 확인 대기.
+//   상한은 Post()에서 보낼 때마다 job.tailFixAttempts를 먼저 올려 저장하는 것으로 보장 (자동 재시도·다시 보내기도 막힘).
+//   수정이 실패하거나 상한에 걸리면 원래 이미지로 진행. 판단이 실패하면 수정 없이 진행. (Docs/day6-plan.md 1장)
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -63,8 +66,16 @@ namespace MyLittleAngel.Creation.Pipeline
         public int ListPageSize = 20;
         /// <summary>유료 요청 전 확인. null이면 묻지 않음 (가짜 클라이언트, 앱 UI가 이미 확인한 경우)</summary>
         public Func<SpendPlan, Task<bool>> ConfirmSpend;
+        /// <summary>꼬리 판단. null이면 판단·자동 수정을 하지 않음 (5일차까지와 같은 흐름)</summary>
+        public ITailContactChecker TailChecker;
 
         public PipelineOptions() => BaseDir = Application.persistentDataPath;
+    }
+
+    /// <summary>꼬리 자동 수정 상한에 걸려 수정 요청을 보내지 않음 (파이프라인 안에서 잡아 원래 이미지로 진행)</summary>
+    public class TailFixLimitException : Exception
+    {
+        public TailFixLimitException(string message) : base(message) { }
     }
 
     public class DogCreationPipeline
@@ -72,11 +83,15 @@ namespace MyLittleAngel.Creation.Pipeline
         public const string ModeReuse = "reuse";
         public const string ModePoll = "poll";
         public const string ModeNew = "new";
+        /// <summary>자동 수정본 미리보기 파일 이름 앞말 (preview/fix_view_1.png)</summary>
+        public const string FixPreviewPrefix = "fix_";
 
-        // 진행률 비중 (automation-plan.md 3장). 리깅용 이미지는 별도 화면(Preview)
+        // 진행률 비중 (automation-plan.md 3장). 리깅용 이미지·꼬리 확인은 별도 화면(Preview)
+        // Preview: 이미지 10~60, 받기 60~65, 꼬리 판단 65, 수정 70~88, 수정본 받기 88~92, 재판단 95, 확인 대기 100
         static readonly Dictionary<string, (PipelinePhase phase, float lo, float hi, string msg)> Weights = new()
         {
-            [StageNames.ImageToImage] = (PipelinePhase.Preview, 10, 95, "리깅용 이미지 만드는 중"),
+            [StageNames.ImageToImage] = (PipelinePhase.Preview, 10, 60, "리깅용 이미지 만드는 중"),
+            [StageNames.TailFix] = (PipelinePhase.Preview, 70, 88, "꼬리 고치는 중"),
             [StageNames.MultiImageTo3D] = (PipelinePhase.Build, 0, 55, "모양 만드는 중"),
             [StageNames.Remesh] = (PipelinePhase.Build, 55, 80, "다듬는 중"),
             [StageNames.RigCheck] = (PipelinePhase.Build, 80, 83, "뼈대 넣는 중"),
@@ -106,7 +121,7 @@ namespace MyLittleAngel.Creation.Pipeline
 
         public static int StageCost(DogCreationJob job, string stage) => stage switch
         {
-            StageNames.ImageToImage => MeshyDefaults.ImageToImageCost(job?.ImageModel ?? MeshyDefaults.ImageModel),
+            StageNames.ImageToImage or StageNames.TailFix => MeshyDefaults.ImageToImageCost(job?.ImageModel ?? MeshyDefaults.ImageModel),
             StageNames.MultiImageTo3D => MeshyDefaults.MultiImageTo3DCost,
             StageNames.Remesh => MeshyDefaults.RemeshCost,
             StageNames.RigCheck => MeshyDefaults.RigCheckCost,
@@ -120,8 +135,10 @@ namespace MyLittleAngel.Creation.Pipeline
         // 공개 API
         // =====================================================================
 
-        /// <summary>새 job: 잔액 확인(47) → 사진 전처리 → image-to-image → 확인 대기에서 반환</summary>
-        public async Task<DogCreationJob> StartAsync(IReadOnlyList<string> photoPaths, float heightMeters, CancellationToken ct = default)
+        /// <summary>새 job: 잔액 확인(47, 꼬리 판단이 있으면 53) → 사진 전처리 → image-to-image → (꼬리 판단·수정) → 확인 대기에서 반환</summary>
+        /// <param name="shoulderHeightCm">보호자가 입력한 어깨 높이. 저장만 함 (height_meters 변환 계수 k는 아직 없음)</param>
+        public async Task<DogCreationJob> StartAsync(IReadOnlyList<string> photoPaths, float heightMeters, CancellationToken ct = default,
+            float? shoulderHeightCm = null)
         {
             if (photoPaths == null || photoPaths.Count < 1 || photoPaths.Count > opt.MaxPhotos)
                 throw new ArgumentException($"사진은 1~{opt.MaxPhotos}장 (현재 {photoPaths?.Count ?? 0}장)");
@@ -133,19 +150,31 @@ namespace MyLittleAngel.Creation.Pipeline
             if (heightMeters <= 0) throw new ArgumentException($"height_meters는 0보다 커야 함 ({heightMeters})");
             MeshyDefaults.PromptText(opt.PromptVersion); // 모르는 버전이면 유료 요청 전에 멈춤
 
-            var balance = await CheckBalance("시작", ct);
-            var total = MeshyDefaults.ImageToImageCost(opt.ImageModel) + BuildStages.Sum(s => StageCost(null, s));
-            if (!await AskSpend("새 강아지 만들기 (전체 예상, 이미지 확인 후 3D부터 진행)", total, balance, StageNames.All))
+            if (shoulderHeightCm is { } cm && cm <= 0) throw new ArgumentException($"어깨 높이는 0보다 커야 함 ({cm})");
+
+            var i2iCost = MeshyDefaults.ImageToImageCost(opt.ImageModel);
+            var fixCost = opt.TailChecker != null ? MeshyDefaults.MaxAutoTailFix * i2iCost : 0;
+            var total = i2iCost + BuildStages.Sum(s => StageCost(null, s)) + fixCost;
+            var balance = await CheckBalance("시작", ct, Math.Max(opt.MinBalance, total));
+            var stages = opt.TailChecker != null
+                ? StageNames.All.Take(1).Append($"{StageNames.TailFix}(닿았을 때만)").Concat(BuildStages)
+                : StageNames.All;
+            var reason = opt.TailChecker != null
+                ? $"새 강아지 만들기 (최대 예상: 꼬리 자동 수정 {fixCost}크레딧 포함, 수정이 없으면 {total - fixCost}. 이미지 확인 후 3D부터 진행)"
+                : "새 강아지 만들기 (전체 예상, 이미지 확인 후 3D부터 진행)";
+            if (!await AskSpend(reason, total, balance, stages))
                 throw new MeshyException(MeshyErrorKind.Canceled, "유료 요청을 보내지 않음 (확인 창에서 취소)");
 
             var job = DogCreationJob.Create(opt.BaseDir);
             job.HeightMeters = heightMeters;
+            job.ShoulderHeightCm = shoulderHeightCm;
             job.PhotoCount = photoPaths.Count;
             job.ImageModel = opt.ImageModel;
             job.PromptVersion = opt.PromptVersion;
             CurrentJob = job;
             Save(job);
-            Debug.Log($"[Pipeline] 새 job {job.DogId} ({job.Dir}), 사진 {photoPaths.Count}장, height_meters {heightMeters}, 프롬프트 {job.PromptVersion}");
+            Debug.Log($"[Pipeline] 새 job {job.DogId} ({job.Dir}), 사진 {photoPaths.Count}장, height_meters {heightMeters}, 어깨 {shoulderHeightCm?.ToString() ?? "-"}cm, " +
+                      $"프롬프트 {job.PromptVersion}, 꼬리 판단 {opt.TailChecker?.Name ?? "없음"}");
 
             await Guard(job, async () =>
             {
@@ -204,7 +233,16 @@ namespace MyLittleAngel.Creation.Pipeline
                 throw new InvalidOperationException(MeshyDefaults.CannotGenerateMessage(job.PromptVersion));
             CurrentJob = job;
             var balance = await CheckBalance("다시 만들기", ct);
-            if (!await AskSpend("다시 만들기: 리깅용 이미지", StageCost(job, StageNames.ImageToImage), balance, new[] { StageNames.ImageToImage }))
+            var cost = StageCost(job, StageNames.ImageToImage);
+            var reason = "다시 만들기: 리깅용 이미지";
+            var stages = new List<string> { StageNames.ImageToImage };
+            if (opt.TailChecker != null)
+            {
+                reason += $" (꼬리가 닿으면 자동 수정 +{StageCost(job, StageNames.TailFix)}, 최대 예상)";
+                cost += MeshyDefaults.MaxAutoTailFix * StageCost(job, StageNames.TailFix);
+                stages.Add($"{StageNames.TailFix}(닿았을 때만)");
+            }
+            if (!await AskSpend(reason, cost, balance, stages))
                 return;
             ClearStages(job, StageNames.All);
             Save(job);
@@ -224,9 +262,10 @@ namespace MyLittleAngel.Creation.Pipeline
             job.LastError = null;
             Save(job);
 
-            // ---- 확인 전: 리깅용 이미지 ----
+            // ---- 확인 전: 리깅용 이미지 → 꼬리 판단·자동 수정 ----
             var i2i = await EnsureStage(job, ctx, StageNames.ImageToImage, ct);
-            await DownloadPreviews(job, i2i, ct);
+            await DownloadPreviews(job, i2i, "", 60, 65, ct);
+            await RunTailFlow(job, ctx, i2i, ct);
             if (!job.Confirmed)
             {
                 job.State = JobState.AwaitingConfirm;
@@ -288,6 +327,95 @@ namespace MyLittleAngel.Creation.Pipeline
             Debug.Log($"[Pipeline] {job.DogId} 완료: {job.ModelFile}");
         }
 
+        // =====================================================================
+        // 꼬리 판단·자동 수정 (6일차)
+        // =====================================================================
+
+        /// <summary>꼬리 판단 → 닿았으면 자동 수정(이미지 세트당 최대 MaxAutoTailFix회) → 재판단.
+        /// 이미 한 판단은 기록(job.tailChecks)에서 읽고 다시 하지 않음 (이어하기, 확인 대기 중 재시작).
+        /// 수정 작업은 EnsureStage로 재사용·이어서 폴링. 수정이 실패하거나 상한에 걸리면 원래 이미지로 진행.</summary>
+        async Task RunTailFlow(DogCreationJob job, RunContext ctx, MeshyTask i2i, CancellationToken ct)
+        {
+            if (opt.TailChecker == null) return;
+            var wasUsed = job.TailFixUsed;
+            var set = job.ImageSet;
+
+            var first = job.TailCheck(set, 1) ?? await CheckTail(job, set, 1, i2i.Id, ct);
+            if (first.Touching != true)
+            {
+                if (first.Touching == null) Debug.LogWarning($"[Pipeline] {job.DogId} 꼬리 판단 실패 → 수정 없이 진행 ({first.Error})");
+                return;
+            }
+
+            MeshyTask fix;
+            try
+            {
+                fix = await EnsureStage(job, ctx, StageNames.TailFix, ct);
+            }
+            catch (Exception e) when (!ct.IsCancellationRequested && (e is TailFixLimitException
+                                       || e is MeshyException { Kind: MeshyErrorKind.TaskFailed or MeshyErrorKind.BadRequest or MeshyErrorKind.Canceled }))
+            {
+                FallBackToOriginal(job, wasUsed, e.Message);
+                return;
+            }
+
+            await DownloadPreviews(job, fix, FixPreviewPrefix, 88, 92, ct);
+            job.TailFixUsed = true;
+            Save(job);
+
+            var second = job.TailCheck(set, 2) ?? await CheckTail(job, set, 2, fix.Id, ct);
+            if (second.Touching != false)
+                Debug.Log($"[Pipeline] {job.DogId} 수정본도 {(second.Touching == true ? "닿음" : "판단 실패")} → 더 고치지 않고 수정본으로 진행 " +
+                          "(앱의 꼬리-등 거리 측정·흔들기 축소가 마지막 안전장치)");
+        }
+
+        async Task<TailCheckRecord> CheckTail(DogCreationJob job, int set, int round, string imageTaskId, CancellationToken ct)
+        {
+            Report(PipelinePhase.Preview, round == 1 ? 65 : 95, StageNames.TailCheck, round == 1 ? "꼬리 확인 중" : "꼬리 다시 확인 중");
+            var rec = new TailCheckRecord
+            {
+                ImageSet = set,
+                Round = round,
+                ImageTaskId = imageTaskId,
+                Checker = opt.TailChecker.Name,
+                Utc = DateTime.UtcNow.ToString("o"),
+            };
+            try
+            {
+                var r = await opt.TailChecker.CheckAsync(job.PreviewFiles(), ct)
+                        ?? throw new InvalidOperationException("판단 결과가 비어 있음");
+                rec.Touching = r.Touching;
+                rec.Reason = r.Reason;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception e)
+            {
+                rec.Error = $"{e.GetType().Name}: {e.Message}";
+            }
+            job.TailChecks.Add(rec);
+            Save(job);
+            Debug.Log($"[Pipeline] {job.DogId} 꼬리 판단 {rec}");
+            return rec;
+        }
+
+        /// <summary>자동 수정을 못 했을 때: 원래 이미지로 진행. 수정본으로 이미 확인받았다면 원래 이미지로 다시 확인받음.</summary>
+        void FallBackToOriginal(DogCreationJob job, bool wasUsed, string why)
+        {
+            job.TailFixUsed = false;
+            job.Stage(StageNames.TailFix).Error = $"원래 이미지로 진행: {why}";
+            if (job.Confirmed && wasUsed)
+            {
+                // 보호자는 수정본을 확인했고 3D 입력도 수정본이었음 → 원래 이미지로 다시 확인, 3D부터 새로
+                job.Confirmed = false;
+                ClearStages(job, BuildStages);
+            }
+            Save(job);
+            Debug.LogWarning($"[Pipeline] {job.DogId} 꼬리 자동 수정 못 함 → 원래 이미지로 진행: {why}");
+        }
+
         /// <summary>run.js makePlan + runStage: 재사용 / 이어서 폴링 / 새로 요청, 그리고 1회 자동 재시도</summary>
         async Task<MeshyTask> EnsureStage(DogCreationJob job, RunContext ctx, string name, CancellationToken ct)
         {
@@ -343,7 +471,8 @@ namespace MyLittleAngel.Creation.Pipeline
             }
 
             // FAILED가 server_error/timeout/service_unavailable이면 같은 요청으로 1회 다시 생성
-            if (task.IsRetryableFailure && rec.RetryCount == 0)
+            // (꼬리 자동 수정은 다시 생성하지 않음: 이미지 세트당 최대 1회. 실패하면 원래 이미지로 진행)
+            if (task.IsRetryableFailure && rec.RetryCount == 0 && name != StageNames.TailFix)
             {
                 Debug.LogWarning($"[Pipeline] {name} {task.TaskError} → 같은 요청으로 1회 자동 재시도");
                 task = await CreateAndPoll(job, ctx, name, task.Id, ct);
@@ -362,11 +491,21 @@ namespace MyLittleAngel.Creation.Pipeline
             // 이어하기에서 리깅용 이미지를 새로 만들어야 하는데 프롬프트가 정리됐으면, 확인 창·뒤 단계 지우기 전에 멈춤
             if (name == StageNames.ImageToImage && !MeshyDefaults.CanGenerate(job.PromptVersion))
                 throw new InvalidOperationException(MeshyDefaults.CannotGenerateMessage(job.PromptVersion));
+            // 꼬리 자동 수정 상한: 확인 창을 띄우기 전에도 한 번 봄 (실제 보장은 Post에서 보낼 때마다)
+            if (name == StageNames.TailFix) ThrowIfTailFixLimit(job);
             await EnsureSpend(job, ctx, name, ct);
             var body = BuildRequest(job, name);
             // 이 단계를 새로 만들면 뒤 단계 결과는 입력이 달라져 쓸 수 없음
             ctx.Broken = true;
-            ClearStages(job, StageNames.All.SkipWhile(s => s != name).Skip(1));
+            ClearStages(job, name == StageNames.TailFix ? BuildStages : StageNames.All.SkipWhile(s => s != name).Skip(1));
+            if (name == StageNames.ImageToImage)
+            {
+                // 새 이미지 세트: 자동 수정 횟수 0으로 (판단 기록은 세트 번호로 구분해 남김)
+                job.ImageSet++;
+                job.TailFixAttempts = 0;
+                job.TailFixUsed = false;
+                job.Stages[StageNames.TailFix] = new StageRecord();
+            }
             var rec = job.Stage(name);
             if (retryOf != null)
             {
@@ -384,6 +523,13 @@ namespace MyLittleAngel.Creation.Pipeline
             var (phase, lo, _, _) = Weights[name];
             for (int send = 1; ; send++)
             {
+                if (name == StageNames.TailFix)
+                {
+                    // 꼬리 자동 수정 상한 보장: 보낼 때마다 횟수를 먼저 올려 저장. 상한이면 보내지 않음.
+                    // 앱이 응답 전에 꺼지거나, 응답 없음 뒤 다시 보내려 해도 이 검사를 거침.
+                    ThrowIfTailFixLimit(job);
+                    job.TailFixAttempts++;
+                }
                 // 보내기 전에 저장: 응답 전에 앱이 꺼져도 재개 때 목록 확인을 거침
                 rec.TaskId = null;
                 rec.Status = StageStatus.Creating;
@@ -416,6 +562,8 @@ namespace MyLittleAngel.Creation.Pipeline
                         return (found.Id, 0);
                     }
                     if (send >= 2) throw;
+                    if (name == StageNames.TailFix)
+                        throw new TailFixLimitException($"꼬리 자동 수정 POST 응답 없음, 목록에도 없음. 다시 보내지 않음 (세트당 {MeshyDefaults.MaxAutoTailFix}회)");
                     Debug.LogWarning($"[Pipeline] {name} 목록에 없음 → 다시 보냄");
                 }
                 catch (MeshyException e)
@@ -453,6 +601,7 @@ namespace MyLittleAngel.Creation.Pipeline
 
         static bool TypeMatches(string stage, string type) => stage switch
         {
+            StageNames.TailFix => type == StageNames.ImageToImage,
             StageNames.RigCheck => type is "rig-check" or "rigging-check" or "rigging/check",
             StageNames.Rig => type is "rig" or "rigging",
             _ => type == stage,
@@ -510,7 +659,7 @@ namespace MyLittleAngel.Creation.Pipeline
                 ctx.SpendApproved = true;
                 return;
             }
-            var stages = job.Confirmed ? StageNames.All.SkipWhile(s => s != name).ToArray() : new[] { name };
+            var stages = job.Confirmed && name != StageNames.TailFix ? StageNames.All.SkipWhile(s => s != name).ToArray() : new[] { name };
             int? balance = null;
             try { balance = (await client.GetBalance(ct)).Balance; }
             catch (MeshyException e) { Debug.LogWarning($"[Pipeline] 잔액 확인 실패: {e.Message}"); }
@@ -529,8 +678,19 @@ namespace MyLittleAngel.Creation.Pipeline
                         req.ReferenceImageUrls.Add("data:image/jpeg;base64," + Convert.ToBase64String(File.ReadAllBytes(p)));
                     if (req.ReferenceImageUrls.Count == 0) throw new InvalidOperationException("전처리한 사진이 없음");
                     return req;
+                case StageNames.TailFix:
+                    // 이전 이미지 고치기: 사진 대신 리깅용 이미지 작업 id (null은 직렬화에서 빠짐)
+                    return new ImageToImageRequest
+                    {
+                        AiModel = job.ImageModel,
+                        Prompt = MeshyDefaults.TailFurFixPrompt,
+                        ReferenceImageUrls = null,
+                        InputTaskId = RequireTaskId(job, StageNames.ImageToImage),
+                        GenerateMultiView = true,
+                    };
                 case StageNames.MultiImageTo3D:
-                    return new MultiImageTo3DRequest { InputTaskId = RequireTaskId(job, StageNames.ImageToImage) };
+                    // 꼬리 자동 수정본으로 진행하면 수정 작업, 아니면 원래 이미지 작업
+                    return new MultiImageTo3DRequest { InputTaskId = RequireTaskId(job, job.BuildImageStage) };
                 case StageNames.Remesh:
                     return new RemeshRequest { InputTaskId = RequireTaskId(job, StageNames.MultiImageTo3D) };
                 case StageNames.RigCheck:
@@ -547,7 +707,7 @@ namespace MyLittleAngel.Creation.Pipeline
 
         Task<MeshyCreateResult> CreateCall(string name, object body, CancellationToken ct) => name switch
         {
-            StageNames.ImageToImage => client.CreateImageToImage((ImageToImageRequest)body, ct),
+            StageNames.ImageToImage or StageNames.TailFix => client.CreateImageToImage((ImageToImageRequest)body, ct),
             StageNames.MultiImageTo3D => client.CreateMultiImageTo3D((MultiImageTo3DRequest)body, ct),
             StageNames.Remesh => client.CreateRemesh((RemeshRequest)body, ct),
             StageNames.RigCheck => client.CreateRigCheck((RigCheckRequest)body, ct),
@@ -565,6 +725,9 @@ namespace MyLittleAngel.Creation.Pipeline
                 {
                     job.PreviewImages.Clear();
                     job.Confirmed = false;
+                    // 수정본은 원래 이미지에서 나온 것이라 함께 비움. 횟수는 새 이미지를 요청할 때 0으로 (CreateAndPoll)
+                    job.Stages[StageNames.TailFix] = new StageRecord();
+                    job.TailFixUsed = false;
                 }
                 if (s == StageNames.RigCheck)
                 {
@@ -578,19 +741,21 @@ namespace MyLittleAngel.Creation.Pipeline
         // 다운로드
         // =====================================================================
 
-        async Task DownloadPreviews(DogCreationJob job, MeshyTask i2i, CancellationToken ct)
+        /// <param name="prefix">"" = 원래 이미지 (preview/view_n), FixPreviewPrefix = 꼬리 자동 수정본 (preview/fix_view_n). 둘 다 남기고 보여 줄 쪽을 PreviewImages에</param>
+        async Task DownloadPreviews(DogCreationJob job, MeshyTask i2i, string prefix, float lo, float hi, CancellationToken ct)
         {
             var urls = i2i.Output?.ImageUrls;
             if (urls == null || urls.Count == 0)
                 throw new DownloadException($"image-to-image {i2i.Id} 결과에 image_urls 없음");
+            var stage = prefix == FixPreviewPrefix ? StageNames.TailFix : StageNames.ImageToImage;
             var rels = new List<string>();
             for (int i = 0; i < urls.Count; i++)
             {
                 int idx = i;
-                var rel = $"preview/view_{i + 1}{UrlExt(urls[i], ".png")}";
+                var rel = $"preview/{prefix}view_{i + 1}{UrlExt(urls[i], ".png")}";
                 await DownloadResult(job, rel, i2i.Id, urls[i], t => t.Output?.ImageUrls?.ElementAtOrDefault(idx), ct);
                 rels.Add(rel);
-                Report(PipelinePhase.Preview, 95 + 5f * (i + 1) / urls.Count, StageNames.ImageToImage, "이미지 받는 중");
+                Report(PipelinePhase.Preview, lo + (hi - lo) * (i + 1) / urls.Count, stage, "이미지 받는 중");
             }
             job.PreviewImages = rels;
             Save(job);
@@ -671,12 +836,20 @@ namespace MyLittleAngel.Creation.Pipeline
             Debug.LogWarning($"[Pipeline] {job.DogId} {state}: {job.LastError}");
         }
 
-        async Task<int> CheckBalance(string what, CancellationToken ct)
+        async Task<int> CheckBalance(string what, CancellationToken ct, int? min = null)
         {
+            var need = min ?? opt.MinBalance;
             var b = (await client.GetBalance(ct)).Balance;
-            if (b < opt.MinBalance)
-                throw new MeshyException(MeshyErrorKind.Credits, $"{what}: 잔액 {b} < 필요 {opt.MinBalance}크레딧");
+            if (b < need)
+                throw new MeshyException(MeshyErrorKind.Credits, $"{what}: 잔액 {b} < 필요 {need}크레딧");
             return b;
+        }
+
+        static void ThrowIfTailFixLimit(DogCreationJob job)
+        {
+            if (job.TailFixAttempts >= MeshyDefaults.MaxAutoTailFix)
+                throw new TailFixLimitException(
+                    $"꼬리 자동 수정은 이미지 세트당 {MeshyDefaults.MaxAutoTailFix}회 (세트 {job.ImageSet}에서 이미 {job.TailFixAttempts}회 보냄)");
         }
 
         async Task<bool> AskSpend(string reason, int credits, int? balance, IEnumerable<string> stages)
