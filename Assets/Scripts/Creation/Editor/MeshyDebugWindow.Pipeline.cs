@@ -1,5 +1,7 @@
 // Meshy Debug 창의 [파이프라인 (실제)] 탭과 [가짜 시험] 탭.
 // 실제: MeshyDirectClient (유료). 시작 47, 진행 41, 다시 만들기 6크레딧을 확인 창으로 묻고, job은 persistentDataPath/dogs/{id}/
+//       꼬리 판단은 Claude Haiku 5.5 tc-v1 (.env 키). 키가 없거나 실패하면 수정 없이 진행
+// 가짜 탭의 꼬리 판단은 FakeTailContactChecker (결과를 직접 고름)
 // 가짜: FakeMeshyClient (크레딧 없음, 서버 상태는 Temp/MeshyFake/state.json, job은 Temp/MeshyFakeDogs/dogs/{id}/)
 // 두 탭은 파이프라인·job 상태를 따로 가짐 (탭을 바꿔도 보던 job이 남음).
 using System;
@@ -47,9 +49,13 @@ namespace MyLittleAngel.Creation.EditorTools
             public bool HasProgress;
             public List<DogCreationJob> Jobs = new();
             public int Pick;
-            /// <summary>꼬리 판단 (실제 비전 AI를 정하기 전까지 두 탭 모두 가짜). 고른 답은 다음 판단부터 바로 적용</summary>
-            public readonly FakeTailContactChecker Checker = new();
+            /// <summary>가짜 탭의 꼬리 판단. 고른 답은 다음 판단부터 바로 적용</summary>
+            public readonly FakeTailContactChecker FakeChecker = new();
             public int TailPreset;
+            /// <summary>실제 탭의 꼬리 판단: Claude Haiku 5.5 tc-v1 (TailCheckers.ForRealMode)</summary>
+            public ITailContactChecker RealChecker;
+            public string RealCheckerNote;
+            public ITailContactChecker Checker => Fake ? FakeChecker : RealChecker ??= TailCheckers.ForRealMode(out RealCheckerNote);
             public PipeSlot(bool fake) => Fake = fake;
         }
 
@@ -95,9 +101,11 @@ namespace MyLittleAngel.Creation.EditorTools
             return p;
         }
 
-        static Task<bool> ConfirmSpendDialog(SpendPlan plan)
+        Task<bool> ConfirmSpendDialog(SpendPlan plan)
         {
             var msg = plan.ToString();
+            if (realSlot.Checker != null)
+                msg += $"\n\n꼬리 판단: {realSlot.RealCheckerNote} (이미지 세트당 최대 2회, 1회 약 $0.0005, Anthropic 별도 과금)";
             if (plan.Balance < plan.Credits) msg += "\n\n! 잔액이 예상 크레딧보다 적음";
             return Task.FromResult(EditorUtility.DisplayDialog("유료 요청 확인 (실제 Meshy)", msg, "진행", "취소"));
         }
@@ -143,14 +151,26 @@ namespace MyLittleAngel.Creation.EditorTools
                     EditorGUILayout.HelpBox($"실제 Meshy 호출: 시작 47 (꼬리 자동 수정 시 {MeshyDefaults.R2MaxCost}), 진행 41, 다시 만들기 6 (+수정 6). 유료 요청마다 확인 창이 뜸.\n" +
                                             "job 위치: persistentDataPath/dogs/{id}/", MessageType.Warning);
 
-                // 꼬리 판단: 실제 비전 AI를 정하기 전까지 가짜 (결과를 여기서 고름)
-                EditorGUI.BeginChangeCheck();
-                s.TailPreset = EditorGUILayout.Popup("꼬리 판단 (가짜)", s.TailPreset, FakeTailContactChecker.Presets.Select(p => p.Label).ToArray());
-                if (EditorGUI.EndChangeCheck()) s.Checker.ApplyPreset(s.TailPreset);
-                EditorGUILayout.LabelField(s.Fake
-                        ? "원래 이미지와 수정본(fix_)에 각각 고른 답을 줌. 이어하기 때 이미 한 판단은 job 기록을 씀"
-                        : $"'닿음'을 고르면 실제 Meshy 꼬리 수정({MeshyDefaults.ImageToImageCost(MeshyDefaults.ImageModel)}크레딧)이 나감. 세트당 최대 {MeshyDefaults.MaxAutoTailFix}회",
-                    EditorStyles.wordWrappedMiniLabel);
+                if (s.Fake)
+                {
+                    // 가짜 탭: 판단 결과를 여기서 고름
+                    EditorGUI.BeginChangeCheck();
+                    s.TailPreset = EditorGUILayout.Popup("꼬리 판단 (가짜)", s.TailPreset, FakeTailContactChecker.Presets.Select(p => p.Label).ToArray());
+                    if (EditorGUI.EndChangeCheck()) s.FakeChecker.ApplyPreset(s.TailPreset);
+                    EditorGUILayout.LabelField("원래 이미지와 수정본(fix_)에 각각 고른 답을 줌. 이어하기 때 이미 한 판단은 job 기록을 씀",
+                        EditorStyles.wordWrappedMiniLabel);
+                }
+                else
+                {
+                    // 실제 탭: Claude Haiku 5.5 (tc-v1). 판단은 이미지가 나올 때 자동 (판단당 약 $0.0005, Anthropic 별도 과금)
+                    _ = s.Checker;
+                    EditorGUILayout.LabelField("꼬리 판단", s.RealCheckerNote ?? "없음", EditorStyles.wordWrappedLabel);
+                    EditorGUILayout.LabelField(
+                        $"닿음으로 판단되면 실제 Meshy 꼬리 수정({MeshyDefaults.ImageToImageCost(MeshyDefaults.ImageModel)}크레딧)이 자동으로 나감. 세트당 최대 {MeshyDefaults.MaxAutoTailFix}회. " +
+                        "판단은 세트당 최대 2회, 1회 약 $0.0005 (Anthropic). 키가 없거나 판단이 실패하면 수정 없이 진행",
+                        EditorStyles.wordWrappedMiniLabel);
+                    if (GUILayout.Button("키 다시 확인", GUILayout.Width(100))) { s.RealChecker = null; s.Pipeline = null; }
+                }
 
                 DrawPhotoList(3);
                 using (new EditorGUILayout.HorizontalScope())

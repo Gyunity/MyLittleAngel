@@ -37,7 +37,7 @@
 
 - `ITailContactChecker`: 이미지 경로 목록 → `{ Touching, Reason }` (비동기).
 - `FakeTailContactChecker`: 디버그 창과 가짜 점검에서 1차·2차 결과를 직접 고름.
-- `ClaudeTailContactChecker` (12/16 오후, 에디터 전용): Claude Haiku 5.5로 실제 판단. 아직 파이프라인·생성 화면에는 연결하지 않음. 정확도 시험(아래) 뒤에 연결한다.
+- `ClaudeTailContactChecker` (12/16 오후, 에디터 전용): Claude Haiku 5.5로 실제 판단. 프롬프트 tc-v1 확정. `TailCheckers.ForRealMode()`로 MeshyDebugWindow 실제 탭 파이프라인에 연결했다. 생성 화면은 실제 모드를 연결할 때 같이 붙인다.
 
 ### 비전 AI 후보 (12/16 공식 문서 확인, 아직 호출하지 않음)
 
@@ -71,9 +71,9 @@
 - 키: 루트 `.env`의 `ANTHROPIC_API_KEY`. 없거나 비어 있으면 "API 키 없음: …" 오류를 내고 호출하지 않음.
 - 자동 재시도는 없음. 실패하면 `TailCheckException`을 던짐 (파이프라인은 기록하고 수정 없이 진행).
 - 실제 멀티뷰 이미지 크기는 장마다 약 300×700 ~ 800×700px이다. 세트(3장)당 이미지 토큰은 912~1,393 [H2의 ⌈w/28⌉×⌈h/28⌉로 계산]. 위 표의 1024×1024 가정보다 작다.
-- 예상 비용(호출 전 확인 창에 보이는 값): 세트당 약 $0.001. 입력은 이미지 토큰 + 텍스트 800, 출력은 1,500으로 넉넉히 잡음. 12세트면 약 $0.011. 실제 비용은 응답의 usage로 계산해 결과 파일에 적는다.
+- 예상 비용(호출 전 확인 창에 보이는 값): 입력은 이미지 토큰 + 텍스트 800, 출력은 800 (처음 1,500이었는데 1차 시험 평균이 516이라 12/16에 낮춤). 세트당 약 $0.0005, 12세트면 약 $0.007. 실제 비용은 응답의 usage로 계산해 결과 파일에 적는다.
 
-**판단 프롬프트 `tc-v1`** (원문. 바꾸면 코드의 `PromptVersion`과 이 문서를 같이 고침)
+**판단 프롬프트 `tc-v1`** (원문. 고칠 때는 새 버전으로 추가하고, 코드의 `PromptVersions`와 이 문서를 같이 고침)
 
 시스템:
 ```
@@ -106,6 +106,64 @@ reason: one short sentence in Korean that names the image and the part, for exam
 - '실행' → "N세트, 예상 비용 약 $X" 확인 창 → '호출'을 눌러야 세트마다 1회 요청. '중지' 버튼이 있다.
 - 결과: `Logs/tail-check/{시각}_claude-haiku-5-5_tc-v1.md`(표·정확도·놓침/헛경보·실제 비용), 같은 이름 `.csv`.
 - 세트 12개 (12/09~12/13): A 송이(비숑) 6, B 닥스훈트 3, C 러처 1, D 포메 2. 강아지는 job 입력 사진의 크기·해시로 맞췄다. v3b 결과는 job에 버전 기록이 없어 12/09 세트 1개로만 남아 있다. 12/12 tail-fur-fix 결과(`01a267cf…`)는 디버그 창 임시 폴더에서 지워져 목록에 없다.
+
+**1차 시험 결과 (12/16 11:46, tc-v1, 12세트)** `Logs/tail-check/20261216-114645_claude-haiku-5-5_tc-v1.md`
+- 정확도 8/12 = 67%. 놓침 0, 헛경보 4, 오류 0. 실제 비용 $0.0052 (입력 21,130, 출력 6,195토큰; 세트당 약 $0.0004, 4~5초).
+- 닿음 4세트는 모두 잡았다. 헛경보 4세트(A v3e, B v3e, B v3g, D v3g)는 모두 이유가 "뒤 이미지에서 꼬리가 등 위에 겹쳐 배경이 안 보임"이었다.
+- 원인: 뒤(정면) 이미지에서는 꼬리가 등 앞에 있으니 그림에서 겹쳐 보이는 게 당연하다. 프롬프트가 "어느 이미지든 배경 틈이 없으면 닿음"이라 이걸 닿음으로 셌다. 예: A v3e는 옆 이미지에서 틈이 분명한데, 뒤 이미지 겹침 때문에 닿음으로 답했다.
+
+**판단 프롬프트 `tc-v2`** (12/16, 1차 시험의 헛경보 원인을 고침. tc-v1은 코드와 이 문서에 그대로 둔다)
+
+바꾼 점:
+- 닿음은 옆 이미지로만 판단한다. 정면·뒤 이미지에서 꼬리가 등 앞에 겹쳐 보이는 건 정상이고 닿음이 아니다.
+- 옆 이미지에서 틈이 확실하지 않으면 닿음으로 답한다. 놓침(3D 다시 만들기 36크레딧)이 헛경보(꼬리 수정 6크레딧)보다 훨씬 비싸기 때문이다.
+- 옆 이미지 이름표: 코드가 가로가 제일 넓은 이미지에 `Image n (side view):`, 나머지에 `Image n (front or back view):`를 붙인다.
+  - 이미지가 2장 미만이거나, 크기를 못 읽거나, 제일 넓은 폭이 두 번째의 1.25배 미만이면(크기가 같거나 구분이 안 됨) 이름표 없이 `Image n:`으로 보낸다. 이때 경고 로그 `[TailCheck] 옆 이미지 이름표 없이 보냄: …`를 남긴다.
+  - 12세트 모두 구분된다 (배율 1.99~4.53). 옆 이미지는 세트에 따라 view_2 또는 view_3이다.
+
+시스템:
+```
+You inspect reference images of a dog before they are turned into a rigged 3D model. Report only one defect: whether the tail physically touches the body. Ignore everything else (style, colors, anatomy, background).
+```
+
+사용자 (이미지 뒤):
+```
+The images above show the same dog from different angles: one side view (profile) and front or back views.
+
+Question: does the tail, or any hair or fur of the tail, physically touch or lie on the dog's back, hips or hind legs?
+
+How to judge:
+- Judge contact from the side view only. The image labeled "side view" is the side view; if no image is labeled, use the image that shows the dog in profile.
+- In the front and back views the tail is in front of or behind the body, so it naturally overlaps the back or hips in the picture. This overlap is normal and is NOT touching. Use the front and back views only to understand the tail's shape.
+- touching = false only if, in the side view, the background is clearly visible between the whole tail, including its long fur and fur tips, and the outline of the back and hips.
+- touching = true if, in the side view, any part of the tail or its fur meets or lies on the outline of the back, hips or hind legs with no background between them.
+- If the gap in the side view is not clearly visible (very thin, hidden by fur, or you are unsure), answer touching = true.
+- The base of the tail, where it grows out of the body, does not count as touching.
+
+reason: one short sentence in Korean about the side view, for example "옆 이미지에서 꼬리 털 끝이 엉덩이 윤곽에 닿음" or "옆 이미지에서 꼬리 전체와 등 사이에 틈이 분명히 보임".
+```
+
+답 스키마는 tc-v1과 같다.
+
+**채택 기준 (tc-v1 → tc-v2)**
+- 같은 정답표 12세트로 tc-v2를 시험한다. **놓침 0이면서 헛경보가 tc-v1(4)보다 줄었을 때만** tc-v2를 채택한다 (`DefaultPromptVersion`을 바꿈).
+- 놓침이 1개라도 있으면 헛경보가 줄어도 채택하지 않는다. tc-v1을 유지하고 원인을 본다.
+- 헛경보가 4 이상이면(줄지 않음) 채택하지 않는다.
+- 시험 창에서 판단 프롬프트를 tc-v1 / tc-v2 중에 고른다. 결과 파일 이름에 버전이 들어간다 (`…_claude-haiku-5-5_tc-v2.md`).
+
+**2차 시험 결과 (12/16 11:54, tc-v2, 같은 12세트)** `Logs/tail-check/20261216-115415_claude-haiku-5-5_tc-v2.md`
+- 정확도 8/12 = 67%. 놓침 0, 헛경보 4, 오류 0. 실제 비용 $0.0049. 옆 이미지 이름표는 12세트 모두 붙음 (로그 확인).
+- 헛경보 세트가 바뀌었다. D v3g는 맞게 됐고, A v3f가 새로 틀렸다. 지금 틀린 세트는 A v3e, B v3e, A v3f, B v3g.
+- 틀린 4세트의 이유는 모두 "옆 이미지에서 꼬리 아랫부분 털이 엉덩이 윤곽에 닿아 틈이 분명하지 않음"이었다. 꼬리가 몸에서 나오는 뿌리 근처는 원래 엉덩이와 이어져 있다. 그런데 "불확실하면 닿음" 규칙 때문에 이 부분을 닿음으로 셌다.
+- **판정: 채택 안 함** (헛경보가 4에서 줄지 않음). 기본값은 tc-v1 그대로.
+
+**tc-v1 확정, 파이프라인 연결 (12/16)**
+- 판정 이유: 놓침 0. 헛경보의 대가는 꼬리 수정 1회(6크레딧)이고, 안 닿은 세트 8개 중 4개에서 일어났으니 1마리 평균 약 +3크레딧이다. 수정 모드는 꼬리 말고는 그대로 둔다.
+- `TailCheckers.ForRealMode()`: 실제 모드 판단기. 에디터는 `ClaudeTailContactChecker(tc-v1)`이고 `.env` 키를 쓴다. 그 밖의 빌드는 지금은 null이라 꼬리 확인 없이 진행한다 (폰 계획은 3장).
+- MeshyDebugWindow 실제 탭: 꼬리 판단이 가짜 선택에서 Claude Haiku tc-v1로 바뀌었다. 키 상태가 창에 보인다. Meshy 유료 확인 창에도 "꼬리 판단: … 1회 약 $0.0005" 줄을 붙였다.
+- 가짜 탭, 생성 화면 가짜 시험, 가짜 점검 31개는 그대로 FakeTailContactChecker를 쓴다.
+- 키가 없거나 판단이 실패하면 job.tailChecks에 "판단 실패: TailCheckException: API 키 없음 …"으로 남기고 수정 없이 진행한다 (크레딧 안 씀). 기존 파이프라인 규칙 그대로다.
+- 기록되는 판단기 이름: `claude-haiku-5-5/tc-v1`.
 
 출처 추가: [S1] https://platform.claude.com/docs/en/build-with-claude/structured-outputs
 
@@ -141,3 +199,33 @@ reason: one short sentence in Korean that names the image and the part, for exam
 
 - 실기기에서 사진 1장과 3장으로 각각 처음부터 끝까지 생성해 소요 시간, 크레딧, 닮은 정도를 기록 (기획서 6번 검증 항목).
 - 한글 폰트와 실제 모드 연결 뒤에 한다.
+
+### 폰 개발 빌드에서 꼬리 판단기 돌리기 (계획, 12/17 승인 후 구현)
+
+MESHY_DIRECT_CLIENT와 같은 방식이다. 개발 빌드에서만 판단기 코드를 컴파일하고, 키는 APK 밖(기기 저장소 파일)에서 읽는다.
+
+1. **심볼**: `ANTHROPIC_DIRECT_CLIENT`를 새로 만든다. Player Settings › Android › Scripting Define Symbols에 개발 빌드에서만 MESHY_DIRECT_CLIENT와 함께 넣고, 출시 빌드에서는 둘 다 뺀다.
+   - `ClaudeTailContactChecker.cs`: `#if UNITY_EDITOR` → `#if UNITY_EDITOR || ANTHROPIC_DIRECT_CLIENT`
+   - `TailCheckers.ForRealMode()`: 같은 조건일 때 Claude 판단기를 돌려준다. 심볼이 없으면 지금처럼 null이고, 꼬리 확인 없이 47크레딧으로 진행한다.
+2. **키 파일**:
+   - 에디터: 지금처럼 루트 `.env`의 `ANTHROPIC_API_KEY`
+   - 기기: `persistentDataPath/anthropic.local.json` `{"ANTHROPIC_API_KEY":"..."}`
+   - 넣는 법: `adb push anthropic.local.json /sdcard/Android/data/<패키지>/files/` (meshy.local.json과 같은 자리)
+   - `.gitignore`에 `anthropic.local.json`, `**/anthropic.local.json`을 추가한다.
+   - 키 읽기는 DevKeyProvider처럼 에디터·기기를 나눈다. 키 이름만 다르다.
+3. **출시 빌드에 키가 절대 안 들어가게**:
+   - 판단기 코드는 심볼이 없으면 컴파일되지 않는다. 출시 APK에는 Anthropic 호출 코드도, 키를 읽는 코드도 없다.
+   - 키는 StreamingAssets·Resources·씬·ScriptableObject 어디에도 두지 않는다. 기기 파일은 adb로만 넣으니 APK에 포함되지 않는다.
+   - **빌드 가드** (에디터 스크립트, `IPreprocessBuildWithReport`). 아래 중 하나라도 걸리면 빌드를 실패시킨다.
+     - Development Build가 아닌데 ANTHROPIC_DIRECT_CLIENT나 MESHY_DIRECT_CLIENT 심볼이 켜져 있음
+     - `Assets/StreamingAssets`, `Resources` 폴더에 `sk-ant-` 또는 `ANTHROPIC_API_KEY` 글자가 있는 파일이 있음
+     - `.env`, `*.local.json`이 Assets 아래에 있음
+   - 출시 단계에서는 서버 프록시로 옮긴다 (앱은 키를 모름).
+4. **실패하면**: 키 파일이 없거나 네트워크 오류, 거절 등은 파이프라인이 기록만 하고 수정 없이 진행한다. 로그는 `adb logcat`의 `[TailCheck]`, `[Pipeline] … 꼬리 판단`에서 본다.
+5. **같이 해야 할 것**: 생성 화면(DogCreationFlow)의 실제 모드 연결이다 (지금은 `RealModeAvailable = false`). MeshyDirectClient + 비용 확인 화면 + `TailCheckers.ForRealMode()`를 함께 붙인다.
+6. **확인 순서 (폰)**:
+   1. 개발 빌드 설치
+   2. 키 파일 2개(meshy.local.json, anthropic.local.json) push
+   3. 사진 1장으로 생성
+   4. logcat에서 꼬리 판단 1회와 그 결과를 확인
+   5. 확인 화면 → 3D → 리깅 → AR

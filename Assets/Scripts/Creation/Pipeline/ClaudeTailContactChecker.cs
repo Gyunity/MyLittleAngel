@@ -7,6 +7,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -52,9 +53,13 @@ namespace MyLittleAngel.Creation.Pipeline
         public const int MaxTokens = 4096;
         public const int TimeoutSec = 120;
 
-        // ---------- 판단 프롬프트 (원문은 Docs/day6-plan.md에도 있음. 바꾸면 PromptVersion도 올리고 문서도 같이) ----------
-        public const string PromptVersion = "tc-v1";
+        // ---------- 판단 프롬프트 (원문은 Docs/day6-plan.md에도 있음. 바꾸면 새 버전으로 추가하고 문서도 같이. 예전 버전은 지우지 않음) ----------
+        public const string PromptV1 = "tc-v1", PromptV2 = "tc-v2";
+        public static readonly string[] PromptVersions = { PromptV1, PromptV2 };
+        /// <summary>12/16 확정: tc-v1 (1·2차 시험 모두 놓침 0, 헛경보 4. tc-v2는 채택 기준 미통과). 실제 모드가 이 값을 씀</summary>
+        public const string DefaultPromptVersion = PromptV1;
 
+        // tc-v1 (12/16 1차 시험: 놓침 0, 헛경보 4 — 뒤 이미지에서 겹쳐 보이는 꼬리를 닿음으로 셈)
         public const string SystemPrompt =
 "You inspect reference images of a dog before they are turned into a rigged 3D model. " +
 "Report only one defect: whether the tail touches the body. Ignore everything else (style, colors, anatomy, background).";
@@ -71,6 +76,29 @@ Question: in any of the images, does the tail, or any hair or fur of the tail, t
 
 reason: one short sentence in Korean that names the image and the part, for example ""옆 이미지에서 꼬리 털 끝이 엉덩이에 닿음"" or ""모든 이미지에서 꼬리와 등 사이에 틈이 보임"".";
 
+        // tc-v2: 옆 이미지로만 닿음 판단, 정면·뒤의 겹침은 닿음 아님, 틈이 확실하지 않으면 닿음 (놓침이 헛경보보다 비쌈)
+        public const string SystemPromptV2 =
+"You inspect reference images of a dog before they are turned into a rigged 3D model. " +
+"Report only one defect: whether the tail physically touches the body. Ignore everything else (style, colors, anatomy, background).";
+
+        public const string QuestionPromptV2 =
+@"The images above show the same dog from different angles: one side view (profile) and front or back views.
+
+Question: does the tail, or any hair or fur of the tail, physically touch or lie on the dog's back, hips or hind legs?
+
+How to judge:
+- Judge contact from the side view only. The image labeled ""side view"" is the side view; if no image is labeled, use the image that shows the dog in profile.
+- In the front and back views the tail is in front of or behind the body, so it naturally overlaps the back or hips in the picture. This overlap is normal and is NOT touching. Use the front and back views only to understand the tail's shape.
+- touching = false only if, in the side view, the background is clearly visible between the whole tail, including its long fur and fur tips, and the outline of the back and hips.
+- touching = true if, in the side view, any part of the tail or its fur meets or lies on the outline of the back, hips or hind legs with no background between them.
+- If the gap in the side view is not clearly visible (very thin, hidden by fur, or you are unsure), answer touching = true.
+- The base of the tail, where it grows out of the body, does not count as touching.
+
+reason: one short sentence in Korean about the side view, for example ""옆 이미지에서 꼬리 털 끝이 엉덩이 윤곽에 닿음"" or ""옆 이미지에서 꼬리 전체와 등 사이에 틈이 분명히 보임"".";
+
+        /// <summary>옆 이미지 이름표: 가로가 제일 넓은 이미지의 폭이 두 번째보다 이 배율 이상일 때만 붙임</summary>
+        public const float SideWidthRatio = 1.25f;
+
         static readonly JObject OutputSchema = JObject.Parse(@"{
   ""type"": ""object"",
   ""properties"": {
@@ -81,7 +109,17 @@ reason: one short sentence in Korean that names the image and the part, for exam
   ""additionalProperties"": false
 }");
 
-        public string Name => Model;
+        public readonly string PromptVersion;
+
+        public ClaudeTailContactChecker(string promptVersion = DefaultPromptVersion)
+        {
+            if (Array.IndexOf(PromptVersions, promptVersion) < 0)
+                throw new ArgumentException($"모르는 프롬프트 버전: {promptVersion}");
+            PromptVersion = promptVersion;
+        }
+
+        /// <summary>job 기록용 (예: claude-haiku-5-5/tc-v2)</summary>
+        public string Name => $"{Model}/{PromptVersion}";
 
         /// <summary>요청·응답 한 줄 로그 (키와 이미지 데이터는 남기지 않음)</summary>
         public bool Verbose = true;
@@ -159,15 +197,25 @@ reason: one short sentence in Korean that names the image and the part, for exam
             return outcome;
         }
 
-        static JObject BuildRequest(IReadOnlyList<string> imagePaths)
+        JObject BuildRequest(IReadOnlyList<string> imagePaths)
         {
+            bool v2 = PromptVersion == PromptV2;
+            int side = -1;
+            if (v2)
+            {
+                side = FindSideView(imagePaths, out var why);
+                if (side < 0) Debug.LogWarning($"[TailCheck] 옆 이미지 이름표 없이 보냄: {why}");
+                else if (Verbose) Debug.Log($"[TailCheck] 옆 이미지 = Image {side + 1} ({Path.GetFileName(imagePaths[side])}), {why}");
+            }
+
             var content = new JArray();
             for (int i = 0; i < imagePaths.Count; i++)
             {
                 var path = imagePaths[i];
                 if (!File.Exists(path)) throw new TailCheckException($"이미지 파일 없음: {path}");
-                // 이미지마다 앞에 이름표 (vision 문서: 여러 장일 때 Image 1:, Image 2: 로 구분)
-                content.Add(new JObject { ["type"] = "text", ["text"] = $"Image {i + 1}:" });
+                // 이미지마다 앞에 이름표 (vision 문서: 여러 장일 때 Image 1:, Image 2: 로 구분). tc-v2는 옆 이미지를 구분할 수 있을 때 view도 적음
+                var label = side < 0 ? $"Image {i + 1}:" : i == side ? $"Image {i + 1} (side view):" : $"Image {i + 1} (front or back view):";
+                content.Add(new JObject { ["type"] = "text", ["text"] = label });
                 content.Add(new JObject
                 {
                     ["type"] = "image",
@@ -179,14 +227,14 @@ reason: one short sentence in Korean that names the image and the part, for exam
                     },
                 });
             }
-            content.Add(new JObject { ["type"] = "text", ["text"] = QuestionPrompt });
+            content.Add(new JObject { ["type"] = "text", ["text"] = v2 ? QuestionPromptV2 : QuestionPrompt });
 
             // temperature·top_p·top_k는 보내지 않음 (Haiku 5.5 문서: Omit). thinking은 기본 adaptive
             return new JObject
             {
                 ["model"] = Model,
                 ["max_tokens"] = MaxTokens,
-                ["system"] = SystemPrompt,
+                ["system"] = v2 ? SystemPromptV2 : SystemPrompt,
                 ["messages"] = new JArray { new JObject { ["role"] = "user", ["content"] = content } },
                 ["output_config"] = new JObject
                 {
@@ -194,6 +242,30 @@ reason: one short sentence in Korean that names the image and the part, for exam
                     ["format"] = new JObject { ["type"] = "json_schema", ["schema"] = OutputSchema.DeepClone() },
                 },
             };
+        }
+
+        /// <summary>가로가 제일 넓은 이미지를 옆 이미지로. 크기를 못 읽거나, 두 장 미만이거나,
+        /// 제일 넓은 폭이 두 번째의 SideWidthRatio배 미만이면(크기가 같거나 구분이 안 됨) -1. why에 이유</summary>
+        public static int FindSideView(IReadOnlyList<string> imagePaths, out string why)
+        {
+            if (imagePaths == null || imagePaths.Count < 2) { why = "이미지가 2장 미만"; return -1; }
+            var widths = new List<int>();
+            foreach (var p in imagePaths)
+            {
+                if (!TryReadSize(p, out var w, out var h)) { why = $"크기를 못 읽음 ({Path.GetFileName(p)})"; return -1; }
+                widths.Add(w);
+            }
+            var sizes = string.Join(", ", imagePaths.Select((p, i) => $"{Path.GetFileName(p)} 폭 {widths[i]}"));
+            int best = 0;
+            for (int i = 1; i < widths.Count; i++) if (widths[i] > widths[best]) best = i;
+            int second = widths.Where((_, i) => i != best).Max();
+            if (widths[best] < second * SideWidthRatio)
+            {
+                why = $"제일 넓은 폭이 두 번째의 {SideWidthRatio}배 미만 ({sizes})";
+                return -1;
+            }
+            why = sizes;
+            return best;
         }
 
         static TailCheckOutcome ParseResponse(string text)
@@ -264,8 +336,8 @@ reason: one short sentence in Korean that names the image and the part, for exam
 
         /// <summary>호출 전 예상 비용용 토큰 추정 (실제 값은 응답 usage).
         /// 이미지: ⌈w/28⌉ × ⌈h/28⌉ (vision 문서). Haiku 5.5는 긴 변 2,576px까지 줄이지 않고 1장 최대 4,784토큰.
-        /// 텍스트: 프롬프트 + 구조화 출력이 붙이는 시스템 프롬프트 ≈ 800. 출력: 생각 + JSON ≈ 1,500 (넉넉히)</summary>
-        public const int EstTextTokens = 800, EstOutputTokens = 1500;
+        /// 텍스트: 프롬프트 + 구조화 출력이 붙이는 시스템 프롬프트 ≈ 800. 출력: 생각 + JSON ≈ 800 (12/16 1차 시험 평균 516)</summary>
+        public const int EstTextTokens = 800, EstOutputTokens = 800;
         const int UnknownImageTokens = 1600, MaxLongSide = 2576, MaxImageTokens = 4784;
 
         public static long EstimateImageTokens(string path)
