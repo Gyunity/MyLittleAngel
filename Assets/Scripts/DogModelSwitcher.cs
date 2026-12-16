@@ -1,5 +1,7 @@
 // 5일차: 실기기에서 모델을 다시 불러오는 IMGUI 디버그 패널 (Sample / Latest dog)
-// 그림자 조절 패널(왼쪽 위)과 겹치지 않도록 오른쪽 위에 그린다. 기기 폰트 문제를 피하려고 화면 글자는 영어로 둠.
+// 6일차: 오른쪽 위는 생성 화면(DogCreationUI)의 '닫기' 버튼 자리라 왼쪽 위로 옮김 (safeArea 안).
+//   그림자 조절 패널이 그려지고 있으면 그 Shadow 버튼 오른쪽, 아니면 왼쪽 위 여백 자리.
+//   생성 화면이 열려 있는 동안은 숨김. 기기 폰트 문제를 피하려고 화면 글자는 영어로 둠.
 using System.IO;
 using MyLittleAngel.Creation.Pipeline;
 using UnityEngine;
@@ -11,6 +13,7 @@ public class DogModelSwitcher : MonoBehaviour
     [SerializeField] bool showPanel = true;
 
     const float PanelWidth = 160f;   // 가상 좌표 (짧은 변을 400으로 맞춘 기준)
+    const float Margin = 8f;         // safeArea 안쪽 여백 (같은 가상 좌표)
     static Rect panelScreenRect;
     static int panelFrame = -10;
     bool panelOpen;
@@ -76,16 +79,22 @@ public class DogModelSwitcher : MonoBehaviour
     void OnGUI()
     {
         if (!showPanel || loader == null) return;
+        // 생성 화면이 열려 있으면 숨김 (IMGUI는 항상 uGUI 위에 그려져 생성 화면 글을 가림). 닫히면 다시 그림.
+        // 그리지 않는 동안 panelFrame이 갱신되지 않아 IsPointerOverPanel은 2프레임 뒤 false가 됨
+        if (MyLittleAngel.Creation.UI.DogCreationUI.IsOpen) return;
 
         float scale = Mathf.Min(Screen.width, Screen.height) / 400f;
         var safe = Screen.safeArea; // 왼쪽 아래 원점
         float width = panelOpen ? PanelWidth : 80f;
-        float right = safe.xMax / scale - 8f;
-        float top = (Screen.height - safe.yMax) / scale + 8f;
+        // 왼쪽 위, safeArea 안 (상태 표시줄·노치를 피함).
+        // 그림자 조절 패널이 그려지고 있으면 그 Shadow 버튼 옆, 없으면(ARTest 기본값 showTuningPanel 꺼짐) 왼쪽 위 여백 자리
+        float left = safe.xMin / scale + Margin;
+        if (DogGroundShadow.IsTuningPanelVisible) left += DogGroundShadow.TuningButtonWidth + Margin;
+        float top = (Screen.height - safe.yMax) / scale + Margin;
 
         var rect = panelOpen
-            ? new Rect(right - width, top, width, 150f)
-            : new Rect(right - width, top, width, 40f);
+            ? new Rect(left, top, width, 150f)
+            : new Rect(left, top, width, 40f);
 
         var oldMatrix = GUI.matrix;
         GUI.matrix = Matrix4x4.Scale(new Vector3(scale, scale, 1f));

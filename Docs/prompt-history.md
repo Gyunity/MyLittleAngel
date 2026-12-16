@@ -95,7 +95,9 @@ Keep the exact body proportions and leg length from the photos. Do not make the 
 - B 닥스훈트 (사진 1장): 곧은 꼬리가 위로 들림. 견종에 맞지 않음.
 - D 포메라니안 (사진 1장, height_meters 0.5): 꼬리와 몸 사이에 틈이 생김. 나아짐.
 
-포메는 나아졌지만 A·B가 나빠져 채택하지 않음. 기본값은 v3f 그대로. 관련 계획: 이미지 단계 자동 꼬리 판단·수정 1회 (Docs/day6-plan.md, 12/16에 '꼬리 떼기' 버튼 계획에서 바꿈).
+포메는 나아졌지만 A·B가 나빠져 채택하지 않음. 기본값은 v3f 그대로. 관련 계획: 보호자 확인 화면의 '꼬리 떼기' 버튼 (Docs/day6-plan.md).
+
+> 12/16: 꼬리 떼기 버튼 → AI 자동 확인으로 변경 (day6-plan.md)
 
 ### 지금 기본값: v3f
 

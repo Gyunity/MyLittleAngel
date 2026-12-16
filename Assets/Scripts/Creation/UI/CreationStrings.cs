@@ -1,0 +1,70 @@
+// 6일차: 보호자 생성 화면 문구를 한곳에 모음 (planning.md 글로벌 준비: 나중에 영어 추가).
+// 보호자에게는 크레딧·꼬리 판단 같은 내부 단계 이름을 보이지 않음 (Docs/day6-plan.md 1장).
+namespace MyLittleAngel.Creation.UI
+{
+    public static class CreationStrings
+    {
+        public const string OpenButton = "내 강아지 만들기";
+        public const string Close = "닫기";
+        public const string Back = "이전";
+        public const string Next = "다음";
+
+        // 1. 사진
+        public const string PhotosTitle = "사진을 골라 주세요";
+        public const string PhotosGuide = "1~3장. 밝은 곳에서 찍은, 입을 다문 사진이 좋아요.\n몸 전체가 나온 사진을 한 장 넣어 주세요.";
+        public const string AddPhoto = "사진 추가";
+        public const string AddFromInputFolder = "input 폴더 사진 불러오기";
+        public const string FillSample = "샘플 사진 A (개발용)";
+        public const string RemovePhoto = "빼기";
+        public static string PhotoCount(int n, int max) => $"{n} / {max}장";
+
+        // 2. 키
+        public const string HeightTitle = "어깨 높이를 알려 주세요";
+        public const string HeightGuide = "바닥에서 어깨(앞다리 위 등선)까지의 높이예요. 이 크기로 내 방에 나타나요.";
+        public const string HeightPlaceholder = "예: 35";
+        public const string HeightUnit = "cm";
+        public const string HeightInvalid = "10~120 사이의 숫자로 적어 주세요";
+        public const string StartCreate = "만들기 시작";
+
+        // 3. 진행
+        public const string ProgressTitle = "만들고 있어요";
+        public const string StepImage = "이미지 만드는 중";
+        public const string StepTailCheck = "꼬리 확인 중";
+        public const string Step3D = "3D 만드는 중";
+        public const string StepRig = "리깅 중";
+        public const string StepDone = "완료";
+        public static string Queue(int n) => $"대기열 {n}번째";
+        public const string Stop = "잠시 멈추기";
+
+        // 4. 확인
+        public const string ConfirmTitle = "이 모습으로 만들까요?";
+        public const string ConfirmGuide = "앞·옆·뒤 모습이에요. 이 그림으로 3D 강아지를 만들어요.";
+        public const string ConfirmOk = "괜찮아요";
+        public const string ConfirmRemake = "다시 만들기";
+
+        // 완료
+        public const string DoneTitle = "완성됐어요!";
+        public const string LoadToRoom = "내 방에 불러오기";
+        public const string Loaded = "불러왔어요. 바닥을 눌러 강아지를 놓아 주세요.";
+        public const string LoadFailed = "불러오지 못했어요";
+        public const string NewDog = "처음으로";
+
+        // 오류
+        public const string ErrorTitle = "잠깐 멈췄어요";
+        public const string Resume = "이어하기";
+        public const string Restart = "처음으로";
+        public const string ErrStopped = "멈췄어요. 이어하기를 누르면 하던 곳부터 계속해요.";
+        public const string ErrNetwork = "연결이 끊겼어요. 인터넷을 확인한 뒤 이어하기를 눌러 주세요.";
+        public const string ErrCredits = "만들기 횟수가 부족해요.";
+        public const string ErrSetting = "설정 오류예요. (개발: 키 확인)";
+        public const string ErrPhoto = "이 사진으로는 만들기 어려워요. 다른 사진으로 다시 해 주세요.";
+        public const string ErrNotRiggable = "뼈대를 넣기 어려운 모습이에요. 네 다리로 서 있는 사진으로 다시 만들어 주세요.";
+        public const string ErrGeneric = "문제가 생겼어요. 이어하기를 눌러 다시 시도해 주세요.";
+
+        // 개발용 (가짜 시험)
+        public const string DevFakeMode = "가짜 시험 모드 (크레딧 없음)";
+        public const string DevRealDisabled = "실제 모드는 아직 연결 안 함";
+        public static string DevTail(string label) => $"꼬리 판단: {label}";
+        public static string DevStageSec(float s) => $"단계 소요 {s:0.#}초";
+    }
+}

@@ -41,15 +41,21 @@
 ### 비전 AI 후보 (12/16 공식 문서 확인, 아직 호출하지 않음)
 
 이미지 1장 비용은 Meshy 멀티뷰 이미지를 1024×1024로 가정해 계산했다. 실제 크기는 **확인 필요**.
-판단 1회 = 이미지 3장 + 짧은 프롬프트, 1마리당 최대 2회.
+판단 1회 = 이미지 3장 + 짧은 프롬프트, 1마리당 최대 2회. 계산식: **1장 비용 = 1장 토큰 × 입력 가격 / 1,000,000**.
 
-| 후보 | 입력 가격 | 이미지 1장 토큰 (1024×1024) | 이미지 1장 비용 (약) | 필요한 키 | 장점 | 단점 |
+| 후보 | 입력 가격 [출처] | 이미지 1장 토큰 (1024×1024) [출처] | 이미지 1장 비용 (약) | 필요한 키 [출처] | 장점 | 단점 |
 |---|---|---|---|---|---|---|
-| Claude Haiku 5.5 (`claude-haiku-5-5`) | $0.10 / 1M 토큰 (프롬프트 10만 토큰 이하), 출력 $0.50 / 1M | ⌈w/28⌉×⌈h/28⌉ = 37×37 = 1,369 | 약 $0.00014 | `ANTHROPIC_API_KEY` (헤더 `x-api-key`) | 셋 중 가장 쌈. 업로드한 이미지를 학습에 쓰지 않는다고 문서에 명시. 여러 장을 한 요청에 넣어 함께 판단 가능 | 키·오류 처리가 하나 더 늘어남. 판단 정확도는 실제 이미지로 시험 필요 |
-| Gemini 3.8 Flash (`gemini-3.8-flash`) | $0.75 / 1M (2026-12-31까지), **$1.50 / 1M (2027-01-01부터)**. 출력 $3.75 → $7.50 | 384px 이하 258, 큰 이미지는 768×768 타일당 258 → 4타일 = 1,032 | 약 $0.0015 (2027년 가격) | `GEMINI_API_KEY` (헤더 `x-goog-api-key`) | 무료 구간이 있음 | 2주 뒤 가격 2배. **무료 구간은 입력이 제품 개선에 쓰임** (보호자 반려견 사진이라 유료 구간만 써야 함). 타일 규칙이 문서끼리 달라 토큰 수 **확인 필요** |
-| Gemini Flash-Lite (`gemini-3.5-flash-lite` 등) | $0.30 / 1M로 보이나 **확인 필요** (가격표 원문을 직접 못 읽음) | 위와 같음 (확인 필요) | 약 $0.0003 (확인 필요) | `GEMINI_API_KEY` | 가벼운 분류용 | 가격·정확도 모두 확인 필요. 개인정보 조건은 Gemini Flash와 같음 |
+| Claude Haiku 5.5 (`claude-haiku-5-5`) | $0.10 / 1M (프롬프트 10만 토큰 이하), 출력 $0.50 / 1M [H1] | ⌈w/28⌉ × ⌈h/28⌉ = ⌈1024/28⌉ × ⌈1024/28⌉ = 37 × 37 = **1,369**. Haiku 5.5는 고해상도 등급(긴 변 2,576px, 최대 4,784토큰)이라 1024px는 줄이지 않음 [H2] | 1,369 × 0.10 / 1M = **$0.000137** | `ANTHROPIC_API_KEY` (헤더 `x-api-key`) [H2] | 셋 중 가장 쌈. 업로드한 이미지를 학습에 쓰지 않는다고 문서에 명시 [H2]. 여러 장을 한 요청에 넣어 함께 판단 가능 [H2] | 키·오류 처리가 하나 더 늘어남. 판단 정확도는 실제 이미지로 시험 필요 |
+| Gemini 3.8 Flash (`gemini-3.8-flash`) | $0.75 / 1M (2026-12-31까지), **$1.50 / 1M (2027-01-01부터)**. 출력 $3.75 → $7.50 [G1] | 384px 이하는 258, 그보다 크면 768×768 타일당 258 [G2] → ⌈1024/768⌉ × ⌈1024/768⌉ = 2 × 2 = 4타일 × 258 = **1,032** | 2026년: 1,032 × 0.75 / 1M = **$0.00077**<br>2027년: 1,032 × 1.50 / 1M = **$0.0015** | `GEMINI_API_KEY` (헤더 `x-goog-api-key`) [G3] | 무료 구간이 있음 [G1] | 2주 뒤 가격 2배. **무료 구간은 입력이 제품 개선에 쓰임** [G1] (보호자 반려견 사진이라 유료 구간만 써야 함). 타일 규칙이 문서끼리 다름: [G3] 요약에는 "짧은 변 ÷ 1.5 크기로 자름"이라는 다른 규칙이 있어 토큰 수 **확인 필요** |
+| Gemini Flash-Lite (`gemini-3.5-flash-lite` 등) | $0.30 / 1M로 보이나 **확인 필요** (G1 페이지 뒷부분을 원문으로 못 읽음) | 위와 같음, 1,032 (**확인 필요**) | 1,032 × 0.30 / 1M = $0.00031 (**확인 필요**) | `GEMINI_API_KEY` [G3] | 가벼운 분류용 | 가격·정확도 모두 확인 필요. 개인정보 조건은 Gemini Flash와 같음 |
 
-- 출처: platform.claude.com/docs/en/models/haiku-5-5/overview, /docs/en/build-with-claude/vision; aistudio.google.com/docs/pricing, /docs/tokens, /docs/image-understanding (ai.google.dev에서 옮겨짐).
+출처 (12/16 확인):
+- [H1] https://platform.claude.com/docs/en/models/haiku-5-5/overview (Pricing 표)
+- [H2] https://platform.claude.com/docs/en/build-with-claude/vision (Resolution and token cost, FAQ, Multiple images, 요청 예시)
+- [G1] https://aistudio.google.com/docs/pricing (https://ai.google.dev/gemini-api/docs/pricing 에서 옮겨짐)
+- [G2] https://aistudio.google.com/docs/tokens ("Images ≤384 pixels in both dimensions count as 258 tokens. Larger images are tiled into 768x768 pixel tiles, each counting as 258 tokens.")
+- [G3] https://aistudio.google.com/docs/image-understanding (요청 예시의 헤더, 타일 규칙 요약)
+
 - 판단 1회(이미지 3장) 비용은 어느 쪽이든 1센트보다 훨씬 작다. Meshy 수정 6크레딧, 3D 다시 만들기 36크레딧에 비하면 무시할 수준이므로, 고르는 기준은 **정확도와 개인정보 조건**.
 - 키는 Meshy와 같이 루트 `.env`에만 둔다 (커밋 안 함). 출시 단계에서는 서버 프록시로 옮긴다.
 - 정하기 전에 할 일: 12/12~12/13 실제 결과 이미지(꼬리 붙은 것, 안 붙은 것)로 후보마다 정확도를 시험 (유료 호출이라 직접 실행).
@@ -66,6 +72,21 @@
 - 모드: 오늘은 "가짜 시험"(FakeMeshyClient + FakeTailContactChecker, 크레딧 없음)만 에디터 Play에서 끝까지 돌린다. 실제 모드는 비활성.
 - 한글 폰트: 기기용 한글 폰트는 12/17에 따로 정함. 오늘은 에디터 확인만.
 - 화면 문구는 `CreationStrings`에 모은다 (planning.md 글로벌 준비).
+
+### 구현 (12/16)
+
+| 파일 | 역할 |
+|---|---|
+| `Creation/UI/DogCreationFlow.cs` | 화면 상태와 흐름 (UI 코드 없음). 파이프라인 단계 → 화면 단계(이미지 → 꼬리 확인 → 3D → 리깅 → 완료) 변환, 오류 문구 |
+| `Creation/UI/DogCreationUI.cs` | uGUI를 코드로 만듦 (씬 파일을 손으로 고치지 않음). 닫혀 있으면 아래 '내 강아지 만들기' 버튼. 아래쪽에 개발용 칸(꼬리 판단 결과 고르기, 단계 소요 시간, job·판단 기록) |
+| `Creation/UI/CreationStrings.cs` | 화면 문구 |
+| `Creation/Editor/DogCreationMenu.cs` | 메뉴 Tools/Dog Creation/생성 화면 추가 (현재 씬) |
+| `TapToPlace.cs` | 생성 화면을 누른 것은 바닥 터치로 처리하지 않음 |
+
+- 가짜 시험 job: 프로젝트 `Temp/MeshyFakeUI/dogs/` (디버그 창 가짜 탭과 따로). '만들기 시작'마다 가짜 서버를 비움.
+- 보호자에게는 꼬리 판단·크레딧을 보이지 않음. 진행 단계 이름 "꼬리 확인 중"만 보임.
+- 완료 뒤 씬에 GlbRuntimeLoader가 있으면 '내 방에 불러오기' (입력한 어깨 높이로 SetShoulderHeightCm 후 LoadAsync).
+- 아직 안 한 것: 실제 모드 연결(비용 확인 화면 포함), 기기 갤러리, 기기 한글 폰트, 오류 화면 디자인.
 
 ## 3. 실기기 E2E (automation-plan.md 6일차에서 옮김)
 

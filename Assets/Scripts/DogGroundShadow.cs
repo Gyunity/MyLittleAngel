@@ -336,6 +336,11 @@ public class DogGroundShadow : MonoBehaviour
     // 씬 수정 없이 쓰기 위해 IMGUI로 그림. 기기 폰트 문제를 피하려고 화면 글자는 영어로 둠.
 
     const float PanelWidth = 250f;   // 가상 좌표 (짧은 변을 400으로 맞춘 기준)
+    /// <summary>닫힌 패널("Shadow" 버튼)의 폭 (같은 가상 좌표). DogModelSwitcher가 옆자리를 정할 때 씀</summary>
+    public const float TuningButtonWidth = 90f;
+
+    /// <summary>조절 패널(닫힌 버튼 포함)이 지금 그려지고 있음. showTuningPanel이 꺼져 있거나 강아지를 불러오기 전이면 false</summary>
+    public static bool IsTuningPanelVisible => Time.frameCount - panelFrame <= 2;
     static Rect panelScreenRect;     // 실제 화면 좌표 (왼쪽 위 원점)
     static int panelFrame = -10;
     bool panelOpen;
@@ -361,7 +366,7 @@ public class DogGroundShadow : MonoBehaviour
 
         var rect = panelOpen
             ? new Rect(left, top, PanelWidth, Mathf.Min(560f, maxHeight))
-            : new Rect(left, top, 90f, 40f);
+            : new Rect(left, top, TuningButtonWidth, 40f);
 
         var oldMatrix = GUI.matrix;
         GUI.matrix = Matrix4x4.Scale(new Vector3(scale, scale, 1f));

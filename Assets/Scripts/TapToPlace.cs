@@ -124,6 +124,8 @@ public class TapToPlace : MonoBehaviour
         // 그림자 조절 패널을 누른 건 바닥 터치로 처리하지 않음
         if (DogGroundShadow.IsPointerOverTuningPanel(screenPos)) return;
         if (DogModelSwitcher.IsPointerOverPanel(screenPos)) return;
+        // 생성 화면(열려 있으면 화면 전체, 닫혀 있으면 '내 강아지 만들기' 버튼)을 누른 것도 바닥 터치가 아님
+        if (MyLittleAngel.Creation.UI.DogCreationUI.IsPointerOverUI(screenPos)) return;
         if (!raycastManager.Raycast(screenPos, hits, TrackableType.PlaneWithinPolygon)) return;
 
         var pose = hits[0].pose;
