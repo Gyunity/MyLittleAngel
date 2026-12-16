@@ -36,8 +36,7 @@
 ### 코드 구조
 
 - `ITailContactChecker`: 이미지 경로 목록 → `{ Touching, Reason }` (비동기).
-- `FakeTailContactChecker`: 디버그 창과 가짜 점검에서 1차·2차 결과를 직접 고름.
-- `ClaudeTailContactChecker` (12/16 오후, 에디터 전용): Claude Haiku 5.5로 실제 판단. 아직 파이프라인·생성 화면에는 연결하지 않음. 정확도 시험(아래) 뒤에 연결한다.
+- 지금은 `FakeTailContactChecker`만 있음 (디버그 창과 가짜 점검에서 1차·2차 결과를 직접 고름). 실제 비전 AI는 아래 표에서 정한 뒤 구현한다.
 
 ### 비전 AI 후보 (12/16 공식 문서 확인, 아직 호출하지 않음)
 
@@ -60,53 +59,6 @@
 - 판단 1회(이미지 3장) 비용은 어느 쪽이든 1센트보다 훨씬 작다. Meshy 수정 6크레딧, 3D 다시 만들기 36크레딧에 비하면 무시할 수준이므로, 고르는 기준은 **정확도와 개인정보 조건**.
 - 키는 Meshy와 같이 루트 `.env`에만 둔다 (커밋 안 함). 출시 단계에서는 서버 프록시로 옮긴다.
 - 정하기 전에 할 일: 12/12~12/13 실제 결과 이미지(꼬리 붙은 것, 안 붙은 것)로 후보마다 정확도를 시험 (유료 호출이라 직접 실행).
-
-### Claude Haiku 판단기와 정확도 시험 (12/16 오후, 코드만, 호출 전)
-
-**판단기** `Creation/Pipeline/ClaudeTailContactChecker.cs`
-- 모델 `claude-haiku-5-5`, 입력 $0.10 / 1M, 출력 $0.50 / 1M (프롬프트 10만 토큰 이하) [H1]. effort `medium` (Haiku 5.5 기본값과 같지만 명시), 생각(adaptive thinking)은 기본값대로 켬, max_tokens 4096.
-- 요청: `POST https://api.anthropic.com/v1/messages`, 헤더 `x-api-key`, `anthropic-version: 2026-10-21`. temperature 등은 보내지 않음 (Haiku 5.5 문서 "Omit").
-- 이미지 3장을 한 요청에 base64로 넣고, 각 이미지 앞에 `Image 1:` 같은 이름표를 붙임 [H2].
-- 답 형식은 구조화 출력(`output_config.format`, json_schema)으로 고정: `{"touching": boolean, "reason": string}` [S1]. stop_reason이 refusal이나 max_tokens면 판단 실패로 처리함.
-- 키: 루트 `.env`의 `ANTHROPIC_API_KEY`. 없거나 비어 있으면 "API 키 없음: …" 오류를 내고 호출하지 않음.
-- 자동 재시도는 없음. 실패하면 `TailCheckException`을 던짐 (파이프라인은 기록하고 수정 없이 진행).
-- 실제 멀티뷰 이미지 크기는 장마다 약 300×700 ~ 800×700px이다. 세트(3장)당 이미지 토큰은 912~1,393 [H2의 ⌈w/28⌉×⌈h/28⌉로 계산]. 위 표의 1024×1024 가정보다 작다.
-- 예상 비용(호출 전 확인 창에 보이는 값): 세트당 약 $0.001. 입력은 이미지 토큰 + 텍스트 800, 출력은 1,500으로 넉넉히 잡음. 12세트면 약 $0.011. 실제 비용은 응답의 usage로 계산해 결과 파일에 적는다.
-
-**판단 프롬프트 `tc-v1`** (원문. 바꾸면 코드의 `PromptVersion`과 이 문서를 같이 고침)
-
-시스템:
-```
-You inspect reference images of a dog before they are turned into a rigged 3D model. Report only one defect: whether the tail touches the body. Ignore everything else (style, colors, anatomy, background).
-```
-
-사용자 (이미지 3장 뒤):
-```
-The images above show the same dog from different angles (front, side, back; the order may vary).
-
-Question: in any of the images, does the tail, or any hair or fur of the tail, touch or lie on the dog's back, hips or hind legs?
-
-- touching = true if, in at least one image, some part of the tail (including its long fur or plume) has no visible background between it and the back, hips or hind legs.
-- touching = false if, in every image where the tail is visible, the background is clearly visible between the whole tail, fur included, and the body.
-- The base of the tail, where it grows out of the body, does not count as touching.
-- If the tail is hidden behind the body in one image, judge from the images where it is visible.
-
-reason: one short sentence in Korean that names the image and the part, for example "옆 이미지에서 꼬리 털 끝이 엉덩이에 닿음" or "모든 이미지에서 꼬리와 등 사이에 틈이 보임".
-```
-
-답 스키마:
-```json
-{"type":"object","properties":{"touching":{"type":"boolean"},"reason":{"type":"string"}},"required":["touching","reason"],"additionalProperties":false}
-```
-
-**시험 도구** 메뉴 Tools → Tail Check Test (`Creation/Editor/TailCheckTestWindow.cs`)
-- `persistentDataPath/dogs/*/preview/view_n`을 찾아 목록으로 보여 줌 (꼬리 수정본 `fix_view_n`이 있으면 `{id}/fix` 세트로 따로). 썸네일, 정답, AI 답, 이유, 맞음/틀림을 보여 줌.
-- 정답표 `Docs/tail-check-answers.csv`: 열은 `set, dog, prompt, answer, note, images`. answer 칸에 `닿음` / `안 닿음`을 적는다. 비어 있으면 정확도 계산에서 뺀다. images는 persistentDataPath 기준 경로이고 `;`로 나눈다. 엑셀에서 한글이 깨지지 않게 UTF-8 BOM으로 저장했다.
-- '실행' → "N세트, 예상 비용 약 $X" 확인 창 → '호출'을 눌러야 세트마다 1회 요청. '중지' 버튼이 있다.
-- 결과: `Logs/tail-check/{시각}_claude-haiku-5-5_tc-v1.md`(표·정확도·놓침/헛경보·실제 비용), 같은 이름 `.csv`.
-- 세트 12개 (12/09~12/13): A 송이(비숑) 6, B 닥스훈트 3, C 러처 1, D 포메 2. 강아지는 job 입력 사진의 크기·해시로 맞췄다. v3b 결과는 job에 버전 기록이 없어 12/09 세트 1개로만 남아 있다. 12/12 tail-fur-fix 결과(`01a267cf…`)는 디버그 창 임시 폴더에서 지워져 목록에 없다.
-
-출처 추가: [S1] https://platform.claude.com/docs/en/build-with-claude/structured-outputs
 
 ## 2. 생성 화면 (automation-plan.md 6일차에서 옮김)
 

@@ -1,5 +1,5 @@
 // 6일차: 리깅용 이미지(정면·옆·뒤)를 보고 "꼬리나 꼬리털이 등·엉덩이에 닿았는지" 판단 (Docs/day6-plan.md 1장).
-// 구현: FakeTailContactChecker (가짜), ClaudeTailContactChecker (Claude Haiku 5.5, 에디터 전용, 정확도 시험 중).
+// 실제 비전 AI(Claude Haiku / Gemini Flash 등)는 아직 정하지 않음. 지금 구현은 FakeTailContactChecker 하나.
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
