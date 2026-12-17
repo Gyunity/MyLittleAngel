@@ -1,6 +1,7 @@
 ﻿// 6일차: 보호자 생성 화면 (uGUI를 코드로 만듦 → 씬 파일을 손으로 고치지 않음). 상태와 흐름은 DogCreationFlow.
 // 붙이는 법: 메뉴 Tools/Dog Creation/생성 화면 추가 (현재 씬). SampleScene처럼 AR이 없는 씬에서도 가짜 시험이 끝까지 돌아감.
-// 한글 폰트: 오늘은 에디터 확인용으로 OS 폰트(맑은 고딕 등)를 씀. 기기용 폰트는 12/17에 정함 (font 칸에 넣으면 그걸 씀).
+// 한글 폰트: 12/17부터 KoreanFonts(Noto Sans KR, Resources/Fonts). font·boldFont 칸에 넣으면 그걸 씀.
+//   FontStyle.Bold로 부른 글자는 Bold 폰트 파일로 그림 (가짜 굵게 대신).
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -16,8 +17,10 @@ namespace MyLittleAngel.Creation.UI
 {
     public class DogCreationUI : MonoBehaviour
     {
-        [Tooltip("비우면 OS 한글 폰트(맑은 고딕 등)를 씀. 기기용 한글 폰트는 12/17에 정함")]
+        [Tooltip("비우면 KoreanFonts.Regular (Noto Sans KR Regular)")]
         [SerializeField] Font font;
+        [Tooltip("제목·버튼 등 굵은 글자. 비우면 KoreanFonts.Bold (Noto Sans KR Bold)")]
+        [SerializeField] Font boldFont;
         [Tooltip("Play를 누르면 바로 생성 화면을 염 (에디터 시험용). 끄면 아래 '내 강아지 만들기' 버튼만 보임")]
         [SerializeField] bool openOnStart = true;
         [Tooltip("완료 뒤 '내 방에 불러오기'에 씀. 비우면 씬에서 찾음 (없으면 버튼을 숨김)")]
@@ -67,7 +70,8 @@ namespace MyLittleAngel.Creation.UI
         {
             instance = this;
             if (loader == null) loader = FindAnyObjectByType<GlbRuntimeLoader>(FindObjectsInactive.Include);
-            if (font == null) font = Font.CreateDynamicFontFromOSFont(new[] { "Malgun Gothic", "맑은 고딕", "Apple SD Gothic Neo", "Noto Sans CJK KR", "Noto Sans KR", "Arial" }, 32);
+            if (font == null) font = KoreanFonts.Regular;
+            if (boldFont == null) boldFont = KoreanFonts.Bold;
             flow = new DogCreationFlow();
             flow.Changed += () => dirty = true;
             EnsureEventSystem();
@@ -204,9 +208,9 @@ namespace MyLittleAngel.Creation.UI
             {
                 var label = DogCreationFlow.Steps[i].Label;
                 var t = stepTexts[i];
-                if (i < cur) { t.text = "✓  " + label; t.color = Done; t.fontStyle = FontStyle.Normal; }
-                else if (i == cur) { t.text = "●  " + label; t.color = Ink; t.fontStyle = FontStyle.Bold; }
-                else { t.text = "○  " + label; t.color = Muted; t.fontStyle = FontStyle.Normal; }
+                if (i < cur) { t.text = "✓  " + label; t.color = Done; SetStyle(t, FontStyle.Normal); }
+                else if (i == cur) { t.text = "●  " + label; t.color = Ink; SetStyle(t, FontStyle.Bold); }
+                else { t.text = "○  " + label; t.color = Muted; SetStyle(t, FontStyle.Normal); }
             }
             if (barFill != null) barFill.anchorMax = new Vector2(Mathf.Clamp01(flow.Percent / 100f), 1);
             if (barLabel != null)
@@ -529,9 +533,8 @@ namespace MyLittleAngel.Creation.UI
         {
             var rt = NewUI("Text", parent);
             var t = rt.gameObject.AddComponent<Text>();
-            t.font = font;
             t.fontSize = size;
-            t.fontStyle = style;
+            SetStyle(t, style);
             t.text = s;
             t.color = color ?? Ink;
             t.alignment = TextAnchor.MiddleLeft;
@@ -540,6 +543,15 @@ namespace MyLittleAngel.Creation.UI
             t.raycastTarget = false;
             rt.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1;
             return t;
+        }
+
+        /// <summary>굵게는 Bold 폰트 파일로 (Noto Sans KR은 굵은 글꼴이 따로 있음). 기울임은 Regular에 가짜 기울임</summary>
+        void SetStyle(Text t, FontStyle style)
+        {
+            bool bold = style == FontStyle.Bold || style == FontStyle.BoldAndItalic;
+            bool realBold = bold && boldFont != null && boldFont != font;
+            t.font = realBold ? boldFont : font;
+            t.fontStyle = !realBold ? style : style == FontStyle.BoldAndItalic ? FontStyle.Italic : FontStyle.Normal;
         }
 
         Button AddButton(Transform parent, string label, Action onClick, bool primary, bool interactable = true, float height = 130, float width = -1)

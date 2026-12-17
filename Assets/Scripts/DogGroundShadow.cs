@@ -368,6 +368,7 @@ public class DogGroundShadow : MonoBehaviour
             ? new Rect(left, top, PanelWidth, Mathf.Min(560f, maxHeight))
             : new Rect(left, top, TuningButtonWidth, 40f);
 
+        KoreanFonts.ApplyToGUISkin();
         var oldMatrix = GUI.matrix;
         GUI.matrix = Matrix4x4.Scale(new Vector3(scale, scale, 1f));
         GUILayout.BeginArea(rect, GUI.skin.box);

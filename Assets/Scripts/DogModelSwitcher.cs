@@ -96,6 +96,7 @@ public class DogModelSwitcher : MonoBehaviour
             ? new Rect(left, top, width, 150f)
             : new Rect(left, top, width, 40f);
 
+        KoreanFonts.ApplyToGUISkin();
         var oldMatrix = GUI.matrix;
         GUI.matrix = Matrix4x4.Scale(new Vector3(scale, scale, 1f));
         GUILayout.BeginArea(rect, GUI.skin.box);
