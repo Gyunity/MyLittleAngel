@@ -25,6 +25,7 @@ namespace MyLittleAngel.Creation.UI
         Done,
         Error,
         Spend,   // 실제 모드: 유료 요청 전 비용 확인 (파이프라인이 기다림)
+        ResumeOffer, // 앱을 켰을 때 끝나지 않은 job이 있음: 이어서 만들기 / 새로 만들기
     }
 
     public enum CreationStep
@@ -99,6 +100,18 @@ namespace MyLittleAngel.Creation.UI
         public int TailPreset { get; private set; }
         public float FakeStageSeconds = 2f;
         readonly FakeTailContactChecker checker = new();
+        /// <summary>가짜 시험 꼬리 판단기 (점검에서 호출 횟수 확인)</summary>
+        public FakeTailContactChecker FakeChecker => checker;
+        /// <summary>가짜 시험에서도 비용 확인 화면을 띄움 (점검·에디터 확인용, 크레딧은 가짜). 다음 파이프라인부터 적용</summary>
+        public bool AskSpendInFakeMode;
+        ITailContactChecker activeChecker;
+
+        // 앱 재시작 이어하기 (Docs/day6-plan.md 7주차 1번)
+        /// <summary>앱을 켰을 때(또는 모드를 바꿨을 때) 찾은 끝나지 않은 job. 지금 모드와 같은 모드로 만든 것만</summary>
+        public DogCreationJob ResumeCandidate { get; private set; }
+
+        /// <summary>확인 화면 이미지의 Meshy 작업이 만료됨 (job.json의 expires_at). '괜찮아요' 대신 다시 만들기만 됨</summary>
+        public bool PreviewExpired => Job is { State: JobState.AwaitingConfirm } j && j.PreviewExpired(DateTimeOffset.UtcNow);
 
         /// <summary>상태가 바뀜 (화면을 다시 그림). 메인 스레드에서 옴</summary>
         public event Action Changed;
@@ -107,13 +120,84 @@ namespace MyLittleAngel.Creation.UI
         CancellationTokenSource cts;
 
         readonly string fakeBaseDir;
+        readonly string realBaseDir;
 
         /// <summary>job 위치. 가짜: Temp/MeshyFakeUI. 실제: persistentDataPath (디버그 창 실제 탭과 같은 곳 → 이어하기 목록에 보임)</summary>
-        public string BaseDir => RealMode ? Application.persistentDataPath : fakeBaseDir;
+        public string BaseDir => RealMode ? realBaseDir ?? Application.persistentDataPath : fakeBaseDir;
 
-        public DogCreationFlow(string baseDir = null)
+        /// <summary>지금 모드의 job.json mode 값</summary>
+        public string JobMode => RealMode ? JobModes.Real : JobModes.Fake;
+
+        /// <param name="baseDir">가짜 시험 job 위치 (기본 Temp/MeshyFakeUI)</param>
+        /// <param name="realBaseDir">실제 모드 job 위치 (기본 persistentDataPath). 점검에서만 바꿈</param>
+        /// <param name="startReal">시작 모드 (기본: 에디터 가짜, 기기 실제). 점검에서만 씀</param>
+        public DogCreationFlow(string baseDir = null, string realBaseDir = null, bool? startReal = null)
         {
             fakeBaseDir = baseDir ?? DefaultFakeBaseDir;
+            this.realBaseDir = realBaseDir;
+            if (startReal is { } r && (r ? RealModeAvailable : FakeModeAvailable)) RealMode = r;
+            CheckSavedJob();
+        }
+
+        // =====================================================================
+        // 0. 앱 재시작 이어하기
+        // =====================================================================
+
+        /// <summary>디스크에서 지금 모드의 끝나지 않은 job을 찾아 있으면 제안 화면으로. 네트워크 호출 없음</summary>
+        public void CheckSavedJob()
+        {
+            if (Busy) return;
+            DogCreationJob found = null;
+            try { found = DogCreationJob.FindLatestResumable(BaseDir, JobMode); }
+            catch (Exception e) { Debug.LogWarning($"[DogCreationFlow] 저장된 job 찾기 실패: {e.Message}"); }
+            ResumeCandidate = found;
+            if (found != null)
+            {
+                Debug.Log($"[DogCreationFlow] 끝나지 않은 job 있음: {found.DogId} {found.State} (모드 {found.EffectiveMode}, {BaseDir})");
+                SetScreen(CreationScreen.ResumeOffer);
+            }
+            else if (Screen == CreationScreen.ResumeOffer) SetScreen(CreationScreen.Photos);
+        }
+
+        /// <summary>제안 화면 '이어서 만들기'. 확인 대기 job은 네트워크 호출 없이 확인 화면으로 (미리보기는 디스크에서).
+        /// 그 밖에는 RunAsync: 끝난 단계는 GET으로 재사용, 진행 중인 작업은 task id로 이어서 폴링, 새로 요청해야 하면 비용 확인 먼저</summary>
+        public Task ContinueSavedAsync()
+        {
+            var j = ResumeCandidate;
+            if (j == null || Busy) return Task.CompletedTask;
+            ResumeCandidate = null;
+            Job = j;
+            ShoulderCm = j.ShoulderHeightCm;
+            ErrorMessage = null;
+            Notice = null;
+            pipeline = NewPipeline(resetFakeServer: false);
+            Debug.Log($"[DogCreationFlow] 이어서 만들기: {j.DogId} {j.State}");
+            if (j.State == JobState.AwaitingConfirm)
+            {
+                if (PreviewExpired) Debug.Log($"[DogCreationFlow] {j.DogId} 확인 화면 이미지 작업이 만료됨 → 다시 만들기만 가능");
+                SetScreen(CreationScreen.Confirm);
+                return Task.CompletedTask;
+            }
+            return RunGuarded(ct => Pipe().RunAsync(Job, ct));
+        }
+
+        /// <summary>제안 화면 '새로 만들기': job.json에 dismissed만 저장 (폴더는 지우지 않음) → 사진 화면</summary>
+        public void DismissSaved()
+        {
+            var j = ResumeCandidate;
+            if (j == null || Busy) return;
+            ResumeCandidate = null;
+            try
+            {
+                j.Dismissed = true;
+                j.Save();
+                Debug.Log($"[DogCreationFlow] {j.DogId} 이어하기 제안 안 함 (dismissed, 폴더는 남김)");
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning($"[DogCreationFlow] {j.DogId} dismissed 저장 실패: {e.Message}");
+            }
+            Reset();
         }
 
         public bool CanSwitchMode => !Busy && FakeModeAvailable && RealModeAvailable;
@@ -128,8 +212,10 @@ namespace MyLittleAngel.Creation.UI
             Job = null;
             ErrorMessage = null;
             Notice = null;
+            ResumeCandidate = null;
             Debug.Log($"[DogCreationFlow] 모드: {(real ? "실제 (Meshy 크레딧 사용)" : "가짜 시험")}");
             SetScreen(Screen == CreationScreen.Height ? CreationScreen.Height : CreationScreen.Photos);
+            CheckSavedJob(); // 그 모드의 끝나지 않은 job이 있으면 제안
         }
 
         /// <summary>개발 칸용: 실제 모드의 Meshy 키 위치와 꼬리 판단기 (키 값은 보이지 않음)</summary>
@@ -166,7 +252,8 @@ namespace MyLittleAngel.Creation.UI
                 ? Path.GetFullPath(Path.Combine(Application.dataPath, "..", "Temp", "MeshyFakeUI"))
                 : Path.Combine(Application.persistentDataPath, "fake-ui");
 
-        static string FakeStatePath => Path.Combine(DefaultFakeBaseDir, "server", "state.json");
+        /// <summary>가짜 서버 상태 (가짜 job 위치 아래. 앱 재시작 뒤에도 같은 작업이 살아 있음)</summary>
+        public string FakeStatePath => Path.Combine(fakeBaseDir, "server", "state.json");
 
         public string TailPresetLabel => FakeTailContactChecker.Presets[TailPreset].Label;
 
@@ -248,8 +335,8 @@ namespace MyLittleAngel.Creation.UI
             Job = await pipeline.StartAsync(Photos.ToList(), MeshyDefaults.DefaultRigHeightMeters, ct, ShoulderCm);
         });
 
-        /// <summary>"괜찮아요": 3D부터 끝까지</summary>
-        public Task ConfirmAsync() => RunGuarded(ct => Pipe().ConfirmAsync(Job, ct));
+        /// <summary>"괜찮아요": 3D부터 끝까지. 확인 화면 이미지가 만료됐으면 3D를 만들 수 없어 다시 만들기 (비용 확인은 다시 만들기 것 하나만)</summary>
+        public Task ConfirmAsync() => PreviewExpired ? RemakeAsync() : RunGuarded(ct => Pipe().ConfirmAsync(Job, ct));
 
         /// <summary>"다시 만들기": 리깅용 이미지를 새로 (꼬리 자동 수정 횟수도 0으로)</summary>
         public Task RemakeAsync() => RunGuarded(ct => Pipe().RegenerateAsync(Job, ct));
@@ -271,7 +358,7 @@ namespace MyLittleAngel.Creation.UI
         {
             spendTcs?.TrySetResult(false);
             PendingSpend = plan;
-            PendingSpendTail = TailCheckers.SpendLine(realChecker, RealTailNote);
+            PendingSpendTail = TailCheckers.SpendLine(activeChecker, RealMode ? RealTailNote : "가짜");
             spendTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             Debug.Log($"[DogCreationFlow] 비용 확인 화면: {plan.Reason}, 최대 {plan.Credits}크레딧 (잔액 {plan.Balance?.ToString() ?? "?"}) / {PendingSpendTail}");
             SetScreen(CreationScreen.Spend);
@@ -308,11 +395,12 @@ namespace MyLittleAngel.Creation.UI
         DogCreationPipeline NewPipeline(bool resetFakeServer)
         {
             // 실제 모드는 ConfirmSpend가 항상 있음 → 시작·확인(3D)·다시 만들기·이어하기의 모든 유료 요청 앞에서 비용 확인 화면
+            activeChecker = RealMode ? EnsureRealChecker() : checker;
             var p = new DogCreationPipeline(NewClient(resetFakeServer), new PipelineOptions
             {
                 BaseDir = BaseDir,
-                ConfirmSpend = RealMode ? AskSpendOnScreen : null, // 가짜 시험: 묻지 않음
-                TailChecker = RealMode ? EnsureRealChecker() : checker,
+                ConfirmSpend = RealMode || AskSpendInFakeMode ? AskSpendOnScreen : null, // 가짜 시험: 기본은 묻지 않음
+                TailChecker = activeChecker,
             });
             p.Progress += OnProgress;
             p.JobChanged += j =>

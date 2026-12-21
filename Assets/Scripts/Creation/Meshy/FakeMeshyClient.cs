@@ -101,6 +101,7 @@ namespace MyLittleAngel.Creation.Meshy
         readonly string statePath;
         FakeState s;
 
+        public bool IsFake => true;
         public FakeScenario Scenario => s.Scenario;
         public FakeStats Stats => s.Stats;
         public int Balance

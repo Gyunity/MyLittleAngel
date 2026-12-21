@@ -134,6 +134,7 @@ namespace MyLittleAngel.Creation.UI
                 case CreationScreen.Done: DrawDone(); break;
                 case CreationScreen.Error: DrawError(); break;
                 case CreationScreen.Spend: DrawSpend(); break;
+                case CreationScreen.ResumeOffer: DrawResumeOffer(); break;
             }
             if (!string.IsNullOrEmpty(note)) AddText(content, note, 34, FontStyle.Normal, Warn);
             if (!string.IsNullOrEmpty(flow.Notice)) AddText(content, flow.Notice, 34, FontStyle.Normal, Warn);
@@ -225,9 +226,41 @@ namespace MyLittleAngel.Creation.UI
             foreach (var f in flow.Job?.PreviewFiles() ?? Array.Empty<string>())
                 AddImage(row, f, 300);
 
+            if (flow.PreviewExpired)
+            {
+                // 이미지 작업이 만료돼 3D 입력으로 쓸 수 없음: 다시 만들기만
+                AddText(content, CreationStrings.ConfirmExpired, 34, FontStyle.Normal, Warn);
+                AddButton(Row(content, 140), CreationStrings.ConfirmRemake, () => _ = flow.RemakeAsync(), true, !flow.Busy);
+                return;
+            }
             var buttons = Row(content, 140);
             AddButton(buttons, CreationStrings.ConfirmRemake, () => _ = flow.RemakeAsync(), false, !flow.Busy);
             AddButton(buttons, CreationStrings.ConfirmOk, () => _ = flow.ConfirmAsync(), true, !flow.Busy);
+        }
+
+        /// <summary>앱을 켰을 때 끝나지 않은 job: 이어서 만들기 / 새로 만들기 (폴더는 지우지 않음)</summary>
+        void DrawResumeOffer()
+        {
+            var job = flow.ResumeCandidate;
+            AddText(content, CreationStrings.ResumeTitle, 60, FontStyle.Bold);
+            AddText(content, CreationStrings.ResumeGuide, 36, FontStyle.Normal, Muted);
+            if (job != null)
+            {
+                var first = job.PreviewFiles().FirstOrDefault(File.Exists)
+                            ?? job.InputPhotos().FirstOrDefault();
+                if (first != null) AddImage(Row(content, 300), first, 300);
+                var where = job.State == JobState.AwaitingConfirm ? CreationStrings.ResumeAtConfirm
+                    : job.Confirmed ? CreationStrings.ResumeAtBuild
+                    : CreationStrings.ResumeAtImage;
+                var started = DateTime.TryParse(job.CreatedUtc, null, System.Globalization.DateTimeStyles.RoundtripKind, out var t)
+                    ? CreationStrings.ResumeStarted(t.ToLocalTime().ToString("M/d HH:mm"))
+                    : "";
+                AddText(content, where, 40, FontStyle.Bold);
+                if (started != "") AddText(content, started, 32, FontStyle.Normal, Muted);
+            }
+            var buttons = Row(content, 140);
+            AddButton(buttons, CreationStrings.ResumeNew, () => { note = null; flow.DismissSaved(); }, false, !flow.Busy);
+            AddButton(buttons, CreationStrings.ResumeContinue, () => { note = null; _ = flow.ContinueSavedAsync(); }, true, !flow.Busy);
         }
 
         void DrawDone()
@@ -306,10 +339,10 @@ namespace MyLittleAngel.Creation.UI
                 AddText(box, "단계 소요는 다음 '만들기 시작'부터 적용", 24, FontStyle.Normal, Muted);
             }
 
-            var job = flow.Job;
+            var job = flow.Job ?? flow.ResumeCandidate;
             if (job != null)
             {
-                AddText(box, $"job {job.DogId} {job.State} · 어깨 {job.ShoulderHeightCm?.ToString() ?? "-"}cm · 이미지 세트 {job.ImageSet} · " +
+                AddText(box, $"job {job.DogId} ({job.EffectiveMode}) {job.State} · 어깨 {job.ShoulderHeightCm?.ToString() ?? "-"}cm · 이미지 세트 {job.ImageSet} · " +
                              $"꼬리 수정 {job.TailFixAttempts}/{MeshyDefaults.MaxAutoTailFix} · 3D 입력 {(job.TailFixUsed ? "수정본" : "원래 이미지")}", 24, FontStyle.Normal, Muted);
                 foreach (var c in job.TailChecks.AsEnumerable().Reverse().Take(4))
                     AddText(box, "  " + c, 24, FontStyle.Normal, Muted);

@@ -10,6 +10,9 @@ namespace MyLittleAngel.Creation.Meshy
     /// </summary>
     public interface IMeshyClient
     {
+        /// <summary>가짜 서버(크레딧 없음). job.json의 mode(fake/real)를 정하고, 다른 모드 job을 이어 가지 않게 막는 데 씀</summary>
+        bool IsFake { get; }
+
         Task<MeshyCreateResult> CreateImageToImage(ImageToImageRequest req, CancellationToken ct = default);
         Task<MeshyCreateResult> CreateMultiImageTo3D(MultiImageTo3DRequest req, CancellationToken ct = default);
         Task<MeshyCreateResult> CreateRemesh(RemeshRequest req, CancellationToken ct = default);

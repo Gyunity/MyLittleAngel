@@ -23,6 +23,15 @@ namespace MyLittleAngel.Creation.Pipeline
         NotRiggable,     // rig check riggable=false. 리깅하지 않음, remesh.glb만 있음
     }
 
+    /// <summary>job을 만든 모드 (job.json "mode")</summary>
+    public static class JobModes
+    {
+        public const string Fake = "fake";
+        public const string Real = "real";
+
+        public static string Of(Meshy.IMeshyClient client) => client.IsFake ? Fake : Real;
+    }
+
     /// <summary>단계 이름 = 작업 type 값 (목록 확인에서 task.type과 비교)</summary>
     public static class StageNames
     {
@@ -146,6 +155,31 @@ namespace MyLittleAngel.Creation.Pipeline
         /// <summary>보호자가 입력한 어깨 높이(cm). height_meters로 바꾸는 계수 k는 아직 정하지 않아 저장만 함</summary>
         [JsonProperty("shoulderHeightCm")] public float? ShoulderHeightCm;
 
+        // ---------- 7주차: 앱 재시작 이어하기 ----------
+        /// <summary>만든 모드 (JobModes.Fake / JobModes.Real). 없으면(12/21 이전 job) 실제 모드로 봄</summary>
+        [JsonProperty("mode")] public string Mode;
+        /// <summary>앱을 켰을 때 이어하기 제안에서 보호자가 '새로 만들기'를 고름. 폴더는 지우지 않고 다시 제안하지 않음</summary>
+        [JsonProperty("dismissed")] public bool Dismissed;
+
+        /// <summary>mode 값이 없으면 실제 모드</summary>
+        [JsonIgnore] public string EffectiveMode => string.IsNullOrEmpty(Mode) ? JobModes.Real : Mode;
+
+        /// <summary>앱을 켰을 때 이어하기를 제안할 수 있는 job.
+        /// Done·NotRiggable(끝남), dismissed, Preparing(사진 준비 중에 꺼짐: 유료 요청 전이라 잃은 것이 없고 input 사진이 덜 써졌을 수 있음),
+        /// input 사진이 없는 job은 제외</summary>
+        [JsonIgnore] public bool IsResumable =>
+            !Dismissed
+            && State is JobState.Running or JobState.AwaitingConfirm or JobState.Paused or JobState.Failed
+            && InputPhotos().Length > 0;
+
+        /// <summary>확인 화면 이미지의 Meshy 작업(리깅용 이미지, 수정본으로 진행하면 수정 작업도) 중 저장된 expires_at이 지난 것이 있음.
+        /// 네트워크 없이 job.json만 봄. 값이 없으면 만료 아님으로 봄 (파이프라인이 GET으로 다시 확인)</summary>
+        public bool PreviewExpired(DateTimeOffset now)
+        {
+            var stages = TailFixUsed ? new[] { StageNames.ImageToImage, StageNames.TailFix } : new[] { StageNames.ImageToImage };
+            return stages.Any(s => Meshy.MeshyTask.ToTime(Stage(s).ExpiresAt) is { } t && t <= now);
+        }
+
         public TailCheckRecord TailCheck(int imageSet, int round) =>
             TailChecks.LastOrDefault(c => c.ImageSet == imageSet && c.Round == round);
 
@@ -219,6 +253,11 @@ namespace MyLittleAngel.Creation.Pipeline
             }
             return list.OrderByDescending(j => j.DogId, StringComparer.Ordinal).ToList();
         }
+
+        /// <summary>앱을 켰을 때 이어하기를 제안할 job: 이 모드(mode 없으면 실제)로 만든 것 중 IsResumable인 가장 최근 것. 없으면 null.
+        /// 다른 모드 job은 제안하지 않음 (가짜 job을 실제 모드로 이어 가면 진짜 POST가 나가고, 반대면 가짜 task id가 섞임)</summary>
+        public static DogCreationJob FindLatestResumable(string baseDir, string mode) =>
+            ListAll(baseDir).FirstOrDefault(j => j.EffectiveMode == mode && j.IsResumable);
 
         /// <summary>임시 파일에 쓴 뒤 교체 (중간에 꺼져도 job.json이 깨지지 않음)</summary>
         public void Save()

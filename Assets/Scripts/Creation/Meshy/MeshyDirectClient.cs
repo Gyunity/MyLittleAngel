@@ -24,6 +24,8 @@ namespace MyLittleAngel.Creation.Meshy
         /// <summary>요청·응답 한 줄 로그 (키와 data URI 원문은 남기지 않음)</summary>
         public bool Verbose = true;
 
+        public bool IsFake => false;
+
         public MeshyDirectClient(IMeshyKeyProvider keyProvider, string apiBase = MeshyDefaults.ApiBase)
         {
             this.keyProvider = keyProvider;

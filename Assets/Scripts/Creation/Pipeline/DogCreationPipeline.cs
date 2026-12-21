@@ -110,7 +110,9 @@ namespace MyLittleAngel.Creation.Pipeline
         class RunContext
         {
             public bool Broken;         // 앞 단계를 새로 요청했으면 뒤 단계도 새로 요청
-            public bool SpendApproved;  // 이번 실행에서 유료 요청 확인을 받았음
+            public bool SpendApproved;  // 이번 실행의 모든 유료 요청을 확인받았음 (시작, 다시 만들기)
+            /// <summary>확인받은 단계 (진행: 3D 단계만, 이어하기: 확인 창에 보인 단계). 여기 없는 단계를 새로 요청하면 다시 물음</summary>
+            public readonly HashSet<string> ApprovedStages = new();
         }
 
         public DogCreationPipeline(IMeshyClient client, PipelineOptions options = null)
@@ -166,6 +168,7 @@ namespace MyLittleAngel.Creation.Pipeline
                 throw new MeshyException(MeshyErrorKind.Canceled, "유료 요청을 보내지 않음 (확인 창에서 취소)");
 
             var job = DogCreationJob.Create(opt.BaseDir);
+            job.Mode = JobModes.Of(client);
             job.HeightMeters = heightMeters;
             job.ShoulderHeightCm = shoulderHeightCm;
             job.PhotoCount = photoPaths.Count;
@@ -195,6 +198,7 @@ namespace MyLittleAngel.Creation.Pipeline
         /// <summary>이어하기. 어떤 상태든 다음 정지점(확인 대기, 완료, 실패, 중지)까지 진행. 확인 대기 중이면 POST 없이 그대로 멈춤.</summary>
         public async Task RunAsync(DogCreationJob job, CancellationToken ct = default)
         {
+            CheckMode(job);
             CurrentJob = job;
             if (job.State == JobState.Done && File.Exists(job.ModelFile))
             {
@@ -209,6 +213,7 @@ namespace MyLittleAngel.Creation.Pipeline
         {
             if (job.State != JobState.AwaitingConfirm)
                 throw new InvalidOperationException($"확인 대기 상태가 아님 ({job.State})");
+            CheckMode(job);
             CurrentJob = job;
             if (opt.ConfirmSpend != null)
             {
@@ -220,7 +225,10 @@ namespace MyLittleAngel.Creation.Pipeline
             }
             job.Confirmed = true;
             Save(job);
-            await Guard(job, () => RunCore(job, new RunContext { SpendApproved = true }, ct), ct);
+            // 확인받은 것은 3D 단계뿐. 리깅용 이미지가 만료돼 새로 만들어야 하면 POST 전에 따로 물음 (EnsureSpend)
+            var ctx = new RunContext();
+            ctx.ApprovedStages.UnionWith(BuildStages);
+            await Guard(job, () => RunCore(job, ctx, ct), ct);
         }
 
         /// <summary>"다시 만들기": 리깅용 이미지를 새로 만들고 다시 확인 대기 (+6크레딧)</summary>
@@ -228,6 +236,7 @@ namespace MyLittleAngel.Creation.Pipeline
         {
             if (job.State == JobState.Done)
                 throw new InvalidOperationException("이미 완료된 job. 새로 시작하세요");
+            CheckMode(job);
             // 정리한 프롬프트(v3a~v3e 등)면 확인 창·단계 지우기 전에 멈춤 (job은 그대로 둠)
             if (!MeshyDefaults.CanGenerate(job.PromptVersion))
                 throw new InvalidOperationException(MeshyDefaults.CannotGenerateMessage(job.PromptVersion));
@@ -659,13 +668,37 @@ namespace MyLittleAngel.Creation.Pipeline
                 ctx.SpendApproved = true;
                 return;
             }
-            var stages = job.Confirmed && name != StageNames.TailFix ? StageNames.All.SkipWhile(s => s != name).ToArray() : new[] { name };
+            if (ctx.ApprovedStages.Contains(name)) return;
+            var stages = job.Confirmed && name != StageNames.TailFix
+                ? StageNames.All.SkipWhile(s => s != name).ToList()
+                : new List<string> { name };
+            var cost = stages.Sum(s => StageCost(job, s));
+            var shown = new List<string>(stages);
+            var reason = $"이어하기: {name}부터 새로 요청";
+            if (name == StageNames.ImageToImage && opt.TailChecker != null)
+            {
+                // 새 이미지 세트는 꼬리 자동 수정이 1회 더 생길 수 있음 (시작·다시 만들기 확인과 같게 최대치)
+                stages.Add(StageNames.TailFix);
+                cost += MeshyDefaults.MaxAutoTailFix * StageCost(job, StageNames.TailFix);
+                shown.Insert(1, $"{StageNames.TailFix}(닿았을 때만)");
+                reason += " (꼬리 자동 수정 포함 최대 예상)";
+            }
             int? balance = null;
             try { balance = (await client.GetBalance(ct)).Balance; }
             catch (MeshyException e) { Debug.LogWarning($"[Pipeline] 잔액 확인 실패: {e.Message}"); }
-            if (!await AskSpend($"이어하기: {name}부터 새로 요청", stages.Sum(s => StageCost(job, s)), balance, stages))
+            if (!await AskSpend(reason, cost, balance, shown))
                 throw new MeshyException(MeshyErrorKind.Canceled, "유료 요청을 보내지 않음 (확인 창에서 취소)");
-            ctx.SpendApproved = true;
+            ctx.ApprovedStages.UnionWith(stages);
+        }
+
+        /// <summary>가짜 job을 실제 클라이언트로(진짜 POST), 실제 job을 가짜 클라이언트로(가짜 task id가 섞임) 이어 가지 않음.
+        /// mode가 없는 예전 job은 막지 않음 (디버그 창 가짜 탭의 예전 job도 그대로 이어 갈 수 있게)</summary>
+        void CheckMode(DogCreationJob job)
+        {
+            if (string.IsNullOrEmpty(job.Mode)) return;
+            var mine = JobModes.Of(client);
+            if (job.Mode != mine)
+                throw new InvalidOperationException($"{job.DogId}는 {job.Mode} 모드 job이라 {mine} 모드로 이어 가지 않음");
         }
 
         object BuildRequest(DogCreationJob job, string name)

@@ -41,6 +41,17 @@ namespace MyLittleAngel.Creation.UI
         public const string ConfirmGuide = "앞·옆·뒤 모습이에요. 이 그림으로 3D 강아지를 만들어요.";
         public const string ConfirmOk = "괜찮아요";
         public const string ConfirmRemake = "다시 만들기";
+        public const string ConfirmExpired = "이 그림은 보관 기간이 지나서 3D로 만들 수 없어요. 다시 만들기를 눌러 새 그림을 만들어 주세요.";
+
+        // 앱을 다시 켰을 때 (끝나지 않은 강아지)
+        public const string ResumeTitle = "만들던 강아지가 있어요";
+        public const string ResumeGuide = "이어서 만들면 이미 끝난 부분은 다시 하지 않아요.";
+        public const string ResumeContinue = "이어서 만들기";
+        public const string ResumeNew = "새로 만들기";
+        public const string ResumeAtConfirm = "그림 확인을 기다리고 있어요";
+        public const string ResumeAtBuild = "3D로 만드는 중에 멈췄어요";
+        public const string ResumeAtImage = "그림을 만드는 중에 멈췄어요";
+        public static string ResumeStarted(string localTime) => $"{localTime}에 시작";
 
         // 완료
         public const string DoneTitle = "완성됐어요!";
