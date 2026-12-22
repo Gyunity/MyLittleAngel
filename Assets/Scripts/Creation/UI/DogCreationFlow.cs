@@ -3,7 +3,7 @@
 // 모드 (Docs/day6-plan.md 2장, 3장):
 //   가짜 시험: FakeMeshyClient(에디터 전용) + FakeTailContactChecker, 크레딧 없음, 묻지 않음.
 //   실제: MeshyDirectClient(UNITY_EDITOR || MESHY_DIRECT_CLIENT) + TailCheckers.ForRealMode() (Claude tc-v1, 없으면 꼬리 확인 없이).
-//         유료 요청 전에는 항상 화면의 비용 확인(CreationScreen.Spend)을 거침 (시작 최대 53크레딧 + 꼬리 판단 Anthropic 별도).
+//         유료 요청 전에는 항상 화면의 비용 확인(CreationScreen.Spend)을 거침 (시작 최대 59크레딧 + 꼬리 판단 Anthropic 별도).
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -105,6 +105,7 @@ namespace MyLittleAngel.Creation.UI
         /// <summary>가짜 시험에서도 비용 확인 화면을 띄움 (점검·에디터 확인용, 크레딧은 가짜). 다음 파이프라인부터 적용</summary>
         public bool AskSpendInFakeMode;
         ITailContactChecker activeChecker;
+        ITailContactChecker activeConfirmChecker;
 
         // 앱 재시작 이어하기 (Docs/day6-plan.md 7주차 1번)
         /// <summary>앱을 켰을 때(또는 모드를 바꿨을 때) 찾은 끝나지 않은 job. 지금 모드와 같은 모드로 만든 것만</summary>
@@ -336,7 +337,35 @@ namespace MyLittleAngel.Creation.UI
         });
 
         /// <summary>"괜찮아요": 3D부터 끝까지. 확인 화면 이미지가 만료됐으면 3D를 만들 수 없어 다시 만들기 (비용 확인은 다시 만들기 것 하나만)</summary>
-        public Task ConfirmAsync() => PreviewExpired ? RemakeAsync() : RunGuarded(ct => Pipe().ConfirmAsync(Job, ct));
+        public Task ConfirmAsync()
+        {
+            if (PreviewExpired) return RemakeAsync();
+            if (TailBlocked)
+            {
+                // 꼬리가 몸에 붙은 채로는 3D로 넘어가지 않음 (버튼도 꺼져 있지만 한 번 더 막음. 파이프라인도 거절함)
+                Debug.Log($"[DogCreationFlow] '괜찮아요' 막힘: {Job.TailBlockedReason}");
+                Notice = TailBlockedText;
+                Notify();
+                return Task.CompletedTask;
+            }
+            return RunGuarded(ct => Pipe().ConfirmAsync(Job, ct));
+        }
+
+        /// <summary>12/22: 꼬리가 몸에 붙어 '괜찮아요'가 막힌 job (job.json tailBlocked). 12/22 밤: 꼬리 확인을 못 해서 막힌 job도</summary>
+        public bool TailBlocked => Job?.TailBlocked == true;
+
+        /// <summary>막힌 이유에 맞는 안내 (꼬리 붙음 / 꼬리 확인 못 함)</summary>
+        public string TailBlockedText => Job?.TailBlockedUnchecked == true ? CreationStrings.ConfirmTailUnchecked : CreationStrings.ConfirmTailBlocked;
+
+        /// <summary>"사진 바꾸기": 확인 화면에서 사진 화면으로. 고른 사진·어깨 높이는 남겨 두고 바꾼 뒤 새로 시작 (지금 job 폴더는 지우지 않음)</summary>
+        public void ChangePhotos()
+        {
+            if (Busy) return;
+            Job = null;
+            ErrorMessage = null;
+            Notice = null;
+            SetScreen(CreationScreen.Photos);
+        }
 
         /// <summary>"다시 만들기": 리깅용 이미지를 새로 (꼬리 자동 수정 횟수도 0으로)</summary>
         public Task RemakeAsync() => RunGuarded(ct => Pipe().RegenerateAsync(Job, ct));
@@ -401,6 +430,10 @@ namespace MyLittleAngel.Creation.UI
                 BaseDir = BaseDir,
                 ConfirmSpend = RealMode || AskSpendInFakeMode ? AskSpendOnScreen : null, // 가짜 시험: 기본은 묻지 않음
                 TailChecker = activeChecker,
+                // 12/22: 1차가 닿음이면 같은 이미지로 한 번 더 확인 (실제 TailCheckers.ConfirmPromptVersion = tc-v4, 가짜는 같은 프리셋)
+                TailConfirmChecker = activeConfirmChecker = TailCheckers.ConfirmFor(activeChecker),
+                // 12/22 밤: 재생성본(v3i5)은 곧은 꼬리 검사 한 번 (실제 TailCheckers.StraightPromptVersion = tc-v5, 가짜는 같은 프리셋)
+                TailStraightChecker = TailCheckers.StraightFor(activeChecker),
             });
             p.Progress += OnProgress;
             p.JobChanged += j =>
@@ -536,7 +569,8 @@ namespace MyLittleAngel.Creation.UI
             {
                 case StageNames.ImageToImage: return CreationStep.Image;
                 case StageNames.TailCheck:
-                case StageNames.TailFix: return CreationStep.TailCheck;
+                case StageNames.TailFix:
+                case StageNames.TailFix2: return CreationStep.TailCheck;
                 case StageNames.MultiImageTo3D:
                 case StageNames.Remesh: return CreationStep.Build3D;
                 case StageNames.RigCheck:

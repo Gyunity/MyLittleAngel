@@ -217,6 +217,7 @@ namespace MyLittleAngel.Creation.EditorTools
                     else if (!i2iFixMode && isEdit) stepPromptIdx = MeshyDefaults.PromptIndex(MeshyDefaults.DefaultPromptVersion);
                 }
 
+                DrawTrialContext();
                 stepPromptIdx = EditorGUILayout.Popup("프롬프트", stepPromptIdx, StepPrompts.Select(p => p.Label).ToArray());
                 showPrompt = EditorGUILayout.Foldout(showPrompt, "프롬프트 원문");
                 if (showPrompt)
@@ -321,6 +322,7 @@ namespace MyLittleAngel.Creation.EditorTools
                     using (new EditorGUI.DisabledScope(busy))
                         if (GUILayout.Button($"받기 {name}")) Run("다운로드", () => DoDownload(t.Id, name, url));
             }
+            DrawTrialButtons(t);
             using (new EditorGUILayout.HorizontalScope())
             {
                 if (GUILayout.Button("다음 단계 입력에 넣기")) FillNext(t);
@@ -455,6 +457,13 @@ namespace MyLittleAngel.Creation.EditorTools
                 req.InputTaskId = fixInput;
                 summary = $"이전 이미지 고치기 input_task_id={fixInput}\n멀티뷰, {i2iModel}, 프롬프트 {prompt.Version}";
             }
+            else if (SendPhotosRaw)
+            {
+                // 시험: job input 사진은 이미 전처리본이라 파이프라인처럼 그대로 보냄 (DogCreationPipeline.BuildRequest와 같음)
+                foreach (var p in photos)
+                    req.ReferenceImageUrls.Add("data:image/jpeg;base64," + Convert.ToBase64String(File.ReadAllBytes(p)));
+                summary = $"job {trialCtx.JobId} 사진 {photos.Count}장(전처리본 그대로), {i2iModel}, 프롬프트 {prompt.Version}";
+            }
             else
             {
                 foreach (var p in photos)
@@ -465,11 +474,14 @@ namespace MyLittleAngel.Creation.EditorTools
                 }
                 summary = $"사진 {photos.Count}장, {i2iModel}, 프롬프트 {prompt.Version}";
             }
-            await DoCreate("image-to-image", MeshyDefaults.ImageToImageCost(i2iModel), summary, ct => Client.CreateImageToImage(req, ct));
+            if (trialCtx != null) summary += "\n(시험 세트로 기록함)";
+            await DoCreate("image-to-image", MeshyDefaults.ImageToImageCost(i2iModel), summary, ct => Client.CreateImageToImage(req, ct),
+                id => RecordTrialRequest(id, prompt.Version, req));
         }
 
-        /// <summary>유료 생성: 잔액 확인 → 확인 창 → 생성 → 기록 → (자동) 폴링</summary>
-        async Task DoCreate(string endpoint, int cost, string summary, Func<CancellationToken, Task<MeshyCreateResult>> create)
+        /// <summary>유료 생성: 잔액 확인 → 확인 창 → 생성 → 기록 → (자동) 폴링. onCreated는 작업 id를 받은 직후 (폴링 전)</summary>
+        async Task DoCreate(string endpoint, int cost, string summary, Func<CancellationToken, Task<MeshyCreateResult>> create,
+            Action<string> onCreated = null)
         {
             statusLine = "잔액 확인";
             lastBalance = (await Client.GetBalance(cts.Token)).Balance;
@@ -510,6 +522,7 @@ namespace MyLittleAngel.Creation.EditorTools
             taskId = created.TaskId;
             statusLine = $"생성됨: {created.TaskId}";
             Debug.Log($"[MeshyDebug] {endpoint} task id: {created.TaskId}");
+            onCreated?.Invoke(created.TaskId);
             if (!TrySaveHistory(out var postErr))
             {
                 errorLine = $"요청은 나갔고 작업 id는 {created.TaskId} ({endpoint}). history.json 저장만 실패함 (창에는 남아 있고 다음 저장 때 다시 씀).\n{postErr}";

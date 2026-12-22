@@ -52,7 +52,7 @@ namespace MyLittleAngel.Creation.Meshy
         /// <summary>다음 목록 조회 1번이 네트워크 오류 (중복 확인 도중 앱이 꺼진 경우 흉내)</summary>
         public bool ListFailOnce;
 
-        // 6일차: 꼬리 자동 수정(image-to-image + input_task_id)에만 주입. 원래 이미지 생성에는 영향 없음
+        // 6일차: 꼬리 자동 처리(tail-detach, v3h 재생성 = 요청의 IsTailFix 또는 input_task_id)에만 주입. 원래 이미지 생성에는 영향 없음
         /// <summary>수정 작업의 task_error.type. 계속 (null이면 성공)</summary>
         public string TailFixFail;
         /// <summary>수정 POST 응답 없음 1번. 값은 서버에 작업이 만들어졌는지</summary>
@@ -65,7 +65,7 @@ namespace MyLittleAngel.Creation.Meshy
         public int Gets;
         public int Lists;
         public int Balances;
-        /// <summary>image-to-image POST 중 input_task_id가 있는 것 (꼬리 자동 수정). Posts["image-to-image"]에도 들어감</summary>
+        /// <summary>image-to-image POST 중 꼬리 자동 처리 (tail-detach, v3h 재생성). Posts["image-to-image"]에도 들어감</summary>
         public int TailFixPosts;
 
         [JsonIgnore] public int TotalPosts => Posts.Values.Sum();
@@ -85,6 +85,8 @@ namespace MyLittleAngel.Creation.Meshy
             public long? ExpiresOverrideMs;
             public int OutputGets;
             public bool Refunded;
+            /// <summary>파이프라인 꼬리 처리 요청으로 만든 작업 (tail-detach 또는 v3h 재생성)</summary>
+            public bool IsFix;
         }
 
         class FakeState
@@ -152,6 +154,18 @@ namespace MyLittleAngel.Creation.Meshy
             Save();
         }
 
+        /// <summary>점검 전용: 아직 안 끝난 작업이 지금부터 ms 뒤에 끝나게 늘림 (이어하기 점검이 시간에 따라 갈리지 않게).
+        /// 이미 끝난 작업이면 false (바꾸지 않음)</summary>
+        public bool HoldTask(string id, long ms)
+        {
+            var t = s.Tasks.FirstOrDefault(x => x.Id == id) ?? throw new ArgumentException($"가짜 작업 없음: {id}");
+            var elapsed = Now - t.CreatedMs;
+            if (elapsed >= t.DurationMs) return false;
+            t.DurationMs = elapsed + ms;
+            Save();
+            return true;
+        }
+
         /// <summary>이 type의 가장 최근 작업을 만료시킴. 없으면 null</summary>
         public string ExpireLatest(string type)
         {
@@ -165,10 +179,15 @@ namespace MyLittleAngel.Creation.Meshy
 
         // ---------- 생성 ----------
         /// <summary>input_task_id가 있으면 이전 이미지 고치기 (꼬리 자동 수정): 입력이 성공한 image-to-image인지 확인</summary>
+        /// <summary>12/22: 파이프라인 꼬리 처리는 req.IsTailFix로 알아봄 (tail-detach는 input_task_id, v3h 재생성은 사진이라 input_task_id 없음).
+        /// IsTailFix 없이 input_task_id만 있는 요청(디버그 창 고치기)도 예전처럼 꼬리 수정으로 셈</summary>
         public Task<MeshyCreateResult> CreateImageToImage(ImageToImageRequest req, CancellationToken ct = default) =>
             req.InputTaskId != null
                 ? Create(FakeTypes.ImageToImage, "image-to-image", req.InputTaskId, FakeTypes.ImageToImage, ct, isFix: true)
-                : Create(FakeTypes.ImageToImage, "image-to-image", null, null, ct);
+                : Create(FakeTypes.ImageToImage, "image-to-image", null, null, ct, isFix: req.IsTailFix);
+
+        /// <summary>점검용: 이 작업을 만든 요청이 꼬리 처리였는지</summary>
+        public bool IsTailFixTask(string taskId) => s.Tasks.FirstOrDefault(t => t.Id == taskId)?.IsFix ?? false;
 
         /// <summary>이 작업의 input_task_id (점검용: 3D 생성이 수정본에서 이어졌는지)</summary>
         public string InputOf(string taskId) => s.Tasks.FirstOrDefault(t => t.Id == taskId)?.InputTaskId;
@@ -239,6 +258,7 @@ namespace MyLittleAngel.Creation.Meshy
                     CreatedMs = Now,
                     DurationMs = (long)(sc.StageSeconds * 1000),
                     Cost = cost,
+                    IsFix = isFix,
                 };
                 s.Tasks.Add(ft);
                 s.Balance -= cost;

@@ -153,6 +153,8 @@ namespace MyLittleAngel.Creation.Meshy
         /// 쓸 때는 ReferenceImageUrls를 null로 (null은 보내지 않음). 둘 다 보내면 Meshy는 input_task_id를 씀.</summary>
         [JsonProperty("input_task_id")] public string InputTaskId;
         [JsonProperty("generate_multi_view")] public bool GenerateMultiView = true;
+        /// <summary>파이프라인 꼬리 자동 처리(tail-fix 단계) 요청 표시. 보내지 않음 (가짜 클라이언트가 고치기·재생성을 알아보는 데 씀)</summary>
+        [JsonIgnore] public bool IsTailFix;
     }
 
     [Preserve]

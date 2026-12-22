@@ -85,6 +85,8 @@ namespace MyLittleAngel.Creation.EditorTools
                 PromptVersion = MeshyDefaults.R2Prompts[pipePromptIdx].Version,
                 ConfirmSpend = s.Fake ? null : ConfirmSpendDialog,
                 TailChecker = s.Checker,
+                TailConfirmChecker = TailCheckers.ConfirmFor(s.Checker), // 12/22: 1차 닿음이면 확인 판단기(TailCheckers.ConfirmPromptVersion, 가짜는 같은 프리셋)로 한 번 더
+                TailStraightChecker = TailCheckers.StraightFor(s.Checker), // 12/22 밤: 재생성본은 곧은 꼬리 검사(tc-v5, 가짜는 같은 프리셋)
             });
             p.Progress += pr =>
             {
@@ -133,7 +135,7 @@ namespace MyLittleAngel.Creation.EditorTools
                 using (new EditorGUILayout.HorizontalScope())
                 {
                     if (GUILayout.Button("앱 재시작 흉내")) SimulateRestart();
-                    if (GUILayout.Button("전체 시나리오 점검 (31개)")) Run("가짜 시나리오 점검", DoFakeCheck);
+                    if (GUILayout.Button("전체 시나리오 점검 (41개)")) Run("가짜 시나리오 점검", DoFakeCheck);
                 }
                 EditorGUILayout.LabelField(pipeCheckLine ?? "", EditorStyles.miniLabel);
             }
@@ -147,7 +149,7 @@ namespace MyLittleAngel.Creation.EditorTools
             using (new EditorGUI.DisabledScope(busy))
             {
                 if (!s.Fake)
-                    EditorGUILayout.HelpBox($"실제 Meshy 호출: 시작 47 (꼬리 자동 수정 시 {MeshyDefaults.R2MaxCost}), 진행 41, 다시 만들기 6 (+수정 6). 유료 요청마다 확인 창이 뜸.\n" +
+                    EditorGUILayout.HelpBox($"실제 Meshy 호출: 시작 47 (꼬리가 닿아 자동으로 고치거나 다시 만들면 {MeshyDefaults.R2MaxCost}), 진행 41, 다시 만들기 6 (+꼬리 최대 {MeshyDefaults.TailFixRounds}번 × 6). 유료 요청마다 확인 창이 뜸.\n" +
                                             "job 위치: persistentDataPath/dogs/{id}/", MessageType.Warning);
 
                 if (s.Fake)
@@ -156,7 +158,9 @@ namespace MyLittleAngel.Creation.EditorTools
                     EditorGUI.BeginChangeCheck();
                     s.TailPreset = EditorGUILayout.Popup("꼬리 판단 (가짜)", s.TailPreset, FakeTailContactChecker.Presets.Select(p => p.Label).ToArray());
                     if (EditorGUI.EndChangeCheck()) s.FakeChecker.ApplyPreset(s.TailPreset);
-                    EditorGUILayout.LabelField("원래 이미지와 수정본(fix_)에 각각 고른 답을 줌. 이어하기 때 이미 한 판단은 job 기록을 씀",
+                    EditorGUILayout.LabelField($"원래 이미지, 1번째 처리본(fix_), 2번째 재생성본(fix2_)마다 tc-v1 자리·확인 판단({TailCheckers.ConfirmPromptVersion} 자리)에 각각 고른 답을 줌. " +
+                                               $"재생성본의 곧은 꼬리 검사({TailCheckers.StraightPromptVersion} 자리)는 그 이미지의 tc-v1 자리 답을 씀 (안 닿음 = 통과). 이어하기 때 이미 한 판단은 job 기록을 씀" +
+                                               (MeshyDefaults.AutoTailFixMode == MeshyDefaults.TailFixModeTwoStep ? "" : " (지금은 예전 방식: 확인 판단 없이 tail-detach)"),
                         EditorStyles.wordWrappedMiniLabel);
                 }
                 else
@@ -165,8 +169,12 @@ namespace MyLittleAngel.Creation.EditorTools
                     _ = s.Checker;
                     EditorGUILayout.LabelField("꼬리 판단", s.RealCheckerNote ?? "없음", EditorStyles.wordWrappedLabel);
                     EditorGUILayout.LabelField(
-                        $"닿음으로 판단되면 실제 Meshy 꼬리 수정({MeshyDefaults.ImageToImageCost(MeshyDefaults.ImageModel)}크레딧)이 자동으로 나감. 세트당 최대 {MeshyDefaults.MaxAutoTailFix}회. " +
-                        "판단은 세트당 최대 2회, 1회 약 $0.0005 (Anthropic). 키가 없거나 판단이 실패하면 수정 없이 진행",
+                        $"tc-v1이 닿음이면 {TailCheckers.ConfirmPromptVersion}로 한 번 더 보고, 둘 다 닿음이면 {MeshyDefaults.TailRegenPromptVersion}로 다시 만들기, " +
+                        $"{TailCheckers.ConfirmPromptVersion}가 안 닿음이면 tail-detach. 재생성본은 {TailCheckers.StraightPromptVersion}(곧은 꼬리 검사) 한 번, " +
+                        $"tail-detach본은 tc-v1·{TailCheckers.ConfirmPromptVersion} 둘 다 다시 보고, 실패(둘 다 닿음)면 {MeshyDefaults.TailRegen2PromptVersion}로 한 번 더 다시 만들기, " +
+                        $"그 결과도 {TailCheckers.StraightPromptVersion} 실패면 '괜찮아요'를 막음 " +
+                        $"(꼬리 처리 1번 = 실제 Meshy {MeshyDefaults.ImageToImageCost(MeshyDefaults.ImageModel)}크레딧, 세트당 최대 {MeshyDefaults.TailFixRounds}번). " +
+                        $"판단은 세트당 최대 {TailCheckers.MaxChecksPerSet}회, 1회 약 $0.0005 (Anthropic). 키가 없거나 1차 판단이 실패하면 수정 없이 진행",
                         EditorStyles.wordWrappedMiniLabel);
                     if (GUILayout.Button("키 다시 확인", GUILayout.Width(100))) { s.RealChecker = null; s.Pipeline = null; }
                 }
@@ -190,7 +198,8 @@ namespace MyLittleAngel.Creation.EditorTools
                 {
                     using (new EditorGUI.DisabledScope(photos.Count < 1 || photos.Count > 3))
                         if (GUILayout.Button("시작")) Run("파이프라인 시작", () => DoPipeStart(s));
-                    using (new EditorGUI.DisabledScope(job?.State != JobState.AwaitingConfirm))
+                    // 꼬리가 몸에 붙은 채(tailBlocked)면 3D로 넘어가지 않음: '진행'을 끄고 다시 만들기·사진 바꾸기만
+                    using (new EditorGUI.DisabledScope(job?.State != JobState.AwaitingConfirm || job.TailBlocked))
                         if (GUILayout.Button("진행")) Run("진행", () => Pipe(s).ConfirmAsync(job, cts.Token));
                     using (new EditorGUI.DisabledScope(job == null || job.State == JobState.Done || !MeshyDefaults.CanGenerate(job.PromptVersion)))
                         if (GUILayout.Button("다시 만들기")) Run("다시 만들기", () => Pipe(s).RegenerateAsync(job, cts.Token));
@@ -332,6 +341,7 @@ namespace MyLittleAngel.Creation.EditorTools
             {
                 var r = j.Stage(name);
                 if (name == StageNames.TailFix && r.IsEmpty && j.TailFixAttempts == 0) continue;
+                if (name == StageNames.TailFix2 && r.IsEmpty && j.TailFix2Attempts == 0) continue;
                 var id = r.TaskId == null ? "-" : r.TaskId.Length > 12 ? r.TaskId.Substring(0, 12) : r.TaskId;
                 var line = $"{name,-18} {r.Mode ?? "-",-6} {id,-13} {r.Status ?? "-"} {r.Progress}%";
                 if (r.RetryCount > 0) line += $"  재시도(이전 {r.RetryOf})";
@@ -340,11 +350,20 @@ namespace MyLittleAngel.Creation.EditorTools
             }
             if (j.TailChecks.Count > 0 || j.TailFixAttempts > 0)
             {
-                EditorGUILayout.LabelField($"꼬리: 이미지 세트 {j.ImageSet}, 자동 수정 {j.TailFixAttempts}/{MeshyDefaults.MaxAutoTailFix}회, " +
-                                           $"3D 입력 {(j.TailFixUsed ? "수정본" : "원래 이미지")}", EditorStyles.miniLabel);
-                foreach (var c in j.TailChecks.AsEnumerable().Reverse().Take(6))
+                var input = j.TailFix2Used ? "2번째 재생성본" : j.TailFixUsed ? "1번째 처리본" : "원래 이미지";
+                EditorGUILayout.LabelField($"꼬리: 이미지 세트 {j.ImageSet}, 경로 {j.TailFixRoute ?? "-"}, 꼬리 처리 {j.TailFixTotalAttempts}/{MeshyDefaults.TailFixRounds}번" +
+                                           $"{(j.TailFixPrompt != null ? $" (1번째 {j.TailFixPrompt}" + (j.TailFix2Prompt != null ? $", 2번째 {j.TailFix2Prompt})" : ")") : "")}, " +
+                                           $"3D 입력 {input}", EditorStyles.miniLabel);
+                foreach (var c in j.TailChecks.AsEnumerable().Reverse().Take(8))
+                {
                     EditorGUILayout.LabelField("  " + c, EditorStyles.wordWrappedMiniLabel);
+                    // 12/22 밤: 곧은 꼬리 검사(tc-v5) 관찰 칸
+                    if (c.IsStraight && (c.FrontNote != null || c.SideNote != null || c.BaseNote != null))
+                        EditorGUILayout.LabelField($"      앞: {c.FrontNote ?? "-"} / 뿌리: {c.BaseNote ?? "-"} / 옆: {c.SideNote ?? "-"}", EditorStyles.wordWrappedMiniLabel);
+                }
             }
+            if (j.TailBlocked)
+                EditorGUILayout.HelpBox($"{DogCreationPipeline.BlockedMessageOf(j)}\n('진행' 막힘: {j.TailBlockedReason})", MessageType.Warning);
             if (j.ShoulderHeightCm.HasValue)
                 EditorGUILayout.LabelField($"어깨 높이 {j.ShoulderHeightCm}cm (저장만, height_meters 변환 전)", EditorStyles.miniLabel);
             if (j.Riggable == false)
@@ -356,11 +375,57 @@ namespace MyLittleAngel.Creation.EditorTools
 
             var i2i = j.Stage(StageNames.ImageToImage);
             if (!s.Fake && i2i.Status == "SUCCEEDED" && i2i.TaskId != null)
-                if (GUILayout.Button("이 job 이미지를 '이전 이미지 고치기'로 (꼬리 털까지 들기, 요청 안 보냄)"))
-                    PrepareFix(j, "tail-fur-fix");
+            {
+                // 요청은 보내지 않음. 단계별 탭에 채우기만 (tail-detach = 자동 수정과 같은 문구, tail-fur-fix = 비교용).
+                // 만료된 작업은 input_task_id로 고칠 수 없으므로 버튼을 끔 (job.json의 expires_at 기준, 네트워크 없음)
+                var exp = ExpiryNote(i2i, out var expired);
+                EditorGUILayout.LabelField($"리깅용 이미지 작업 {i2i.TaskId}: {exp}", EditorStyles.miniLabel);
+                if (expired)
+                    EditorGUILayout.HelpBox("이미지 작업이 만료돼 '이전 이미지 고치기'(input_task_id)를 쓸 수 없음. " +
+                                            "아래 '이 job 사진으로 다시 만들기 시험'으로 새 이미지를 만든 뒤 그 작업에 고치기를 거는 방식을 씀. " +
+                                            "만료가 의심되면 단계별 탭 'GET'(무료)으로 확인.", MessageType.Info);
+                using (new EditorGUILayout.HorizontalScope())
+                using (new EditorGUI.DisabledScope(expired))
+                {
+                    if (GUILayout.Button("이 job 이미지를 '이전 이미지 고치기'로 (tail-detach, 요청 안 보냄)"))
+                        PrepareFix(j, MeshyDefaults.TailDetachVersion);
+                    if (GUILayout.Button("… (tail-fur-fix 비교용, 요청 안 보냄)"))
+                        PrepareFix(j, MeshyDefaults.TailFurFixVersion);
+                }
+            }
+            if (!s.Fake && j.InputPhotos().Length > 0)
+                using (new EditorGUILayout.HorizontalScope())
+                {
+                    if (GUILayout.Button($"이 job 사진으로 다시 만들기 시험 (사진 {j.InputPhotos().Length}장, 단계별 탭 채우기, 요청 안 보냄)"))
+                        PrepareRegenTrial(j);
+                    // 12/22: 425d처럼 꼬리 끝·털이 엉덩이로 내려와 닿은 job으로 v3h2 시험 (12/22 밤부터 재생성 상수는 v3i5라 이름을 직접 씀)
+                    if (GUILayout.Button("… v3h2로 (요청 안 보냄)", GUILayout.Width(150)))
+                        PrepareRegenTrial(j, "v3h2");
+                    // 12/22 밤: 꼬리를 곧게 뻗은 이미지 → 앱에서 뼈로 말기 방향 시험
+                    if (GUILayout.Button($"… {TailStraightTrialVersion}로 (요청 안 보냄)", GUILayout.Width(150)))
+                        PrepareRegenTrial(j, TailStraightTrialVersion);
+                    // 12/22 밤: 곧은 꼬리 + 꼬리 털 양은 사진 기준 (v3i2에서 포메 꼬리 털이 매끈해짐)
+                    if (GUILayout.Button($"… {TailStraightFurTrialVersion}로 (요청 안 보냄)", GUILayout.Width(150)))
+                        PrepareRegenTrial(j, TailStraightFurTrialVersion);
+                    // 12/22 밤: v3i3가 꼬리를 다시 말아 올림 → 털 기준을 몸 털로, 곧은 꼬리 앞·뒤 강조
+                    if (GUILayout.Button($"… {TailStraightBodyFurTrialVersion}로 (요청 안 보냄)", GUILayout.Width(150)))
+                        PrepareRegenTrial(j, TailStraightBodyFurTrialVersion);
+                    // 12/22 밤: v3i4 꼬리는 성공, 털 색이 흔들림 → 색과 무늬만 사진에 묶음
+                    if (GUILayout.Button($"… {TailStraightColorTrialVersion}로 (요청 안 보냄)", GUILayout.Width(150)))
+                        PrepareRegenTrial(j, TailStraightColorTrialVersion);
+                }
 
             DrawPreviews(j);
         }
+
+        /// <summary>곧은 꼬리 시험 프롬프트 (시험용 버튼만. 파이프라인 기본값·자동 재생성 상수와 무관)</summary>
+        const string TailStraightTrialVersion = "v3i2";
+        /// <summary>곧은 꼬리 + 꼬리 털 양 사진 기준 시험 프롬프트 (시험용 버튼만)</summary>
+        const string TailStraightFurTrialVersion = "v3i3";
+        /// <summary>곧은 꼬리(앞·뒤 강조) + 꼬리 털은 몸 털 기준 시험 프롬프트 (시험용 버튼만)</summary>
+        const string TailStraightBodyFurTrialVersion = "v3i4";
+        /// <summary>v3i4 + 털 색과 무늬는 사진 그대로 시험 프롬프트 (시험용 버튼만)</summary>
+        const string TailStraightColorTrialVersion = "v3i5";
 
         static void Bar(float percent, string label)
         {
@@ -385,7 +450,7 @@ namespace MyLittleAngel.Creation.EditorTools
             }
             if (previewTex.Length == 0) return;
 
-            var which = j.TailFixUsed ? " (꼬리 자동 수정본)" : "";
+            var which = j.TailFix2Used ? " (꼬리 2번째 재생성본)" : j.TailFixUsed ? " (꼬리 자동 수정본)" : "";
             EditorGUILayout.LabelField(j.State == JobState.AwaitingConfirm ? $"리깅용 이미지{which} 확인: '진행' 또는 '다시 만들기'" : $"리깅용 이미지{which}", EditorStyles.miniBoldLabel);
             using (new EditorGUILayout.HorizontalScope())
             {
@@ -460,6 +525,8 @@ namespace MyLittleAngel.Creation.EditorTools
             i2iFixMode = true;
             fixInput = j.Stage(StageNames.ImageToImage).TaskId;
             stepPromptIdx = idx;
+            // 결과를 시험 세트로 저장할 수 있게 (원본 job의 view_*와 나란히 비교)
+            trialCtx = new TrialContext { Kind = TailTrial.KindEdit, JobId = j.DogId, JobDir = j.Dir };
             i2iModel = j.ImageModel ?? MeshyDefaults.ImageModel;
             showPrompt = true;
             tab = Tab.Steps;

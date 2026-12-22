@@ -37,6 +37,8 @@ namespace MyLittleAngel.Creation.Pipeline
         public string StopReason;
         public string RawText;
         public double Seconds;
+        /// <summary>tc-v4 관찰 칸 (판단 전에 먼저 적게 한 것). 다른 버전은 null</summary>
+        public string TailTip, BelowTip;
     }
 
     public sealed class ClaudeTailContactChecker : ITailContactChecker
@@ -55,9 +57,10 @@ namespace MyLittleAngel.Creation.Pipeline
         public const int TimeoutSec = 120;
 
         // ---------- 판단 프롬프트 (원문은 Docs/day6-plan.md에도 있음. 바꾸면 새 버전으로 추가하고 문서도 같이. 예전 버전은 지우지 않음) ----------
-        public const string PromptV1 = "tc-v1", PromptV2 = "tc-v2";
-        public static readonly string[] PromptVersions = { PromptV1, PromptV2 };
-        /// <summary>12/16 확정: tc-v1 (1·2차 시험 모두 놓침 0, 헛경보 4. tc-v2는 채택 기준 미통과). 실제 모드가 이 값을 씀</summary>
+        public const string PromptV1 = "tc-v1", PromptV2 = "tc-v2", PromptV3 = "tc-v3", PromptV4 = "tc-v4", PromptV5 = "tc-v5";
+        public static readonly string[] PromptVersions = { PromptV1, PromptV2, PromptV3, PromptV4, PromptV5 };
+        /// <summary>12/16 확정: tc-v1 (1·2차 시험 모두 놓침 0, 헛경보 4. tc-v2는 채택 기준 미통과). 실제 모드가 이 값을 씀.
+        /// tc-v3(12/22)는 14세트 재시험 뒤 채택 여부를 정함 (Docs/day6-plan.md)</summary>
         public const string DefaultPromptVersion = PromptV1;
 
         // tc-v1 (12/16 1차 시험: 놓침 0, 헛경보 4 — 뒤 이미지에서 겹쳐 보이는 꼬리를 닿음으로 셈)
@@ -97,6 +100,139 @@ How to judge:
 
 reason: one short sentence in Korean about the side view, for example ""옆 이미지에서 꼬리 털 끝이 엉덩이 윤곽에 닿음"" or ""옆 이미지에서 꼬리 전체와 등 사이에 틈이 분명히 보임"".";
 
+        // tc-v3 (12/22): 옆 이미지로만 판단(tc-v2와 같음) + 뒤·정면 겹침은 배경이 안 보여도 닿음 아님 + 말려서 등 위에 떠 있어도 틈이 보이면 안 닿음
+        //   + 꼬리 뿌리 구간(꼬리 굵기 한 개 정도)을 정해 그 밖에만 "모르겠으면 닿음" 적용 (tc-v2 헛경보 원인: 뿌리를 불확실로 셈)
+        public const string SystemPromptV3 = SystemPromptV2;
+
+        public const string QuestionPromptV3 =
+@"The images above show the same dog from different angles: one side view (profile) and front or back views.
+
+Question: in 3D, does the tail, or any hair or fur of the tail, physically touch or rest on the dog's back, hips or hind legs?
+
+How to judge:
+- Judge contact from the side view only. The image labeled ""side view"" is the side view; if no image is labeled, use the image that shows the dog in profile.
+- Ignore the front and back views for contact. In those views the tail is in front of or behind the body, so it overlaps the back or hips in the picture even when there is space between them in 3D. This overlap is NOT touching, even if no background is visible between the tail and the body in those views. Use them only to understand the tail's shape.
+- The tail base is the part of the tail where it grows out of the body, up to about one tail-width away from the hips. The tail base is always attached to the body: never count it as touching, and do not let it make you unsure.
+- touching = false if, in the side view, background is visible between the rest of the tail (everything beyond the base, including its fur and fur tips) and the outline of the back and hips. A curled or raised tail that floats above the back with background visible under it is NOT touching, even if the gap is small.
+- touching = true if, in the side view, any part of the tail beyond the base, or its fur, meets, rests on or merges into the outline of the back, hips or hind legs with no background between them.
+- If, beyond the base, you cannot tell whether there is background between the tail and the body (for example the tail fur and the body fur blend together), answer touching = true.
+
+reason: one short sentence in Korean about the side view that names the part, for example ""옆 이미지에서 꼬리 끝 털이 등 윤곽에 얹혀 있음"" or ""옆 이미지에서 말린 꼬리가 등 위에 떠 있고 뿌리 밖으로는 틈이 보임"".";
+
+        // tc-v4 (12/22): tc-v3에서 옆 이미지만 보기·정면/뒤 겹침 무시·꼬리 뿌리 문장은 유지.
+        //   빼기: "말려서 떠 있는 꼬리는 틈이 작아도 안 닿음"과 그 예시, reason 예문 전부 (tc-v3 놓침 b402·f865는 예문을 그대로 베낌).
+        //   더하기: 고리 안쪽 배경은 틈 아님, 꼬리 끝·늘어진 털이 윤곽에 얹히면 닿음, 실처럼 가는 틈은 닿음(3dda),
+        //   답 스키마에 관찰 칸(tail_tip, below_tip)을 touching 앞에 두어 먼저 적게 함
+        public const string SystemPromptV4 = SystemPromptV2;
+
+        public const string QuestionPromptV4 =
+@"The images above show the same dog from different angles: one side view (profile) and front or back views.
+
+Question: in 3D, does the tail, or any hair or fur of the tail, physically touch or rest on the dog's back, hips or hind legs?
+
+How to judge:
+- Judge contact from the side view only. The image labeled ""side view"" is the side view; if no image is labeled, use the image that shows the dog in profile.
+- Ignore the front and back views for contact. In those views the tail is in front of or behind the body, so it overlaps the back or hips in the picture even when there is space between them in 3D. This overlap is NOT touching, even if no background is visible between the tail and the body in those views. Use them only to understand the tail's shape.
+- The tail base is the part of the tail where it grows out of the body, up to about one tail-width away from the hips. The tail base is always attached to the body: never count it as touching, and do not let it make you unsure.
+- A curled tail often shows background inside its loop. Background inside the loop of the curl is NOT a gap between the tail and the body. Only background between the tail and the outline of the back, hips or hind legs counts as a gap.
+- touching = true if, in the side view, the tail tip, the end of the curl, or any hanging fur of the tail beyond the base rests on, meets or merges into the outline of the back, hips or hind legs.
+- A gap as thin as a thread counts as touching, because in 3D it is likely to close.
+- touching = false only if, in the side view, a clear band of background separates every part of the tail beyond the base, including the tip and any hanging fur, from the outline of the back, hips and hind legs.
+- If, beyond the base, you cannot tell whether there is background between the tail and the body, answer touching = true.
+
+Look at the side view first, then fill the fields in this order:
+1. tail_tip: one short sentence in Korean saying where the tail tip and the lowest hanging fur of the tail end in the side view.
+2. below_tip: one short sentence in Korean saying what is between that tip or fur and the outline of the body right below it: a clear band of background, a thread-thin gap, or nothing.
+3. touching: your answer, following the rules above.
+4. reason: one short sentence in Korean about the side view that names the part of the tail your answer is based on.";
+
+        // tc-v5 (12/22 밤): 곧은 꼬리 재생성본(v3i5) 전용. 닿음 하나가 아니라 두 질문으로 통과/실패.
+        //   질문 1: 앞모습(얼굴이 카메라를 보는 이미지)에 꼬리가 보이면 실패 (v3i5는 꼬리가 몸 뒤에 가려 안 보이는 것이 정상).
+        //   질문 2: 옆모습(가장 넓은 이미지)에서 뿌리 밖 꼬리가 처지거나 올라가 엉덩이·등·뒷다리에 닿으면 실패.
+        //     12/22 밤 수정 (10세트×3회 헛경보 7/18, 사용자 결정): 뿌리 구간 = 꼬리 길이 약 1/3 (좁은 쐐기 틈은 정상),
+        //     그 밖에서 꼬리 아래 털이 몸 털과 한 덩어리로 이어지면 닿음, 좁아도 배경이 보이면 안 닿음.
+        //     "실 같은 틈도 닿음"·"모르겠으면 닿음"은 뺌 (tc-v1~v4는 그대로). 관찰 칸은 뿌리 밖 꼬리 아래 배경 구간을 먼저 적게 함.
+        //   질문 3 (12/22 밤 추가, 사용자 결정): 옆모습에서 꼬리 뿌리가 엉덩이 맨 끝(척추 끝)에서 나오는가. 등 중간·허리에서 솟아나면 실패
+        //     (포메 실제 job b907 재생성본: 등 중간에서 솟은 꼬리를 질문 1·2가 통과시킴). 관찰 칸 tail_base_note를 먼저. 셋 중 하나라도 실패면 실패.
+        //   뒷모습의 엉덩이 위 동그란 털 뭉치(뒤로 뻗은 꼬리)는 정상. 이미지 순서는 바뀔 수 있어 얼굴·폭으로 찾게 함.
+        //   관찰 두 칸을 먼저 적게 하고, reason 예문은 넣지 않음 (tc-v3 예문 베낌).
+        public const string SystemPromptV5 =
+"You inspect reference images of a dog before they are turned into a rigged 3D model. " +
+"The dog was drawn with its tail extending straight backward. Report only whether the tail is drawn correctly for that. " +
+"Ignore everything else (style, colors, fur texture, anatomy, background).";
+
+        public const string QuestionPromptV5 =
+@"The images above show the same dog from three angles: front, side and back. The order of the images may vary.
+
+Find the views first:
+- The front view is the image in which the dog's face looks toward the camera, with both eyes visible.
+- The side view is the image that shows the dog in profile. It is the widest image. If an image is labeled ""side view"", that is the side view.
+- The remaining image is the back view.
+
+The tail was meant to extend straight backward from its base, level with the back.
+
+Question 1 (front view): is the tail, or any fur of the tail, visible in the front view?
+- Because the tail points straight backward, it should be hidden behind the body in the front view. A hidden tail is correct.
+- front_tail_visible = true if the tail or its fur is visible beside the body, between the legs, or above the head in the front view.
+- A small tip showing just above the outline of the back, directly behind the body, does not count as visible.
+
+Question 2 (side view): beyond its base section, does the tail or its fur droop down or rise up so that it joins the hips, back or hind legs?
+- The base section is the first third of the tail's length, measured from where the tail grows out of the body. The base section is attached to the body, and when a straight tail is lifted slightly, a narrow wedge-shaped gap above or below the base is normal. Never count anything in the base section as touching, whether the gap there is narrow or missing.
+- Beyond the base section, look at the underside of the tail and its hanging fur.
+- tail_touching_body = true if, beyond the base section, the fur on the underside of the tail runs into the fur of the hips, back or hind legs so that they look like one connected mass, with no background between them.
+- tail_touching_body = false if background can be seen between the tail beyond the base section and the body, even where that gap is narrow.
+
+Question 3 (side view): does the tail grow out of the very end of the back, at the top of the hips (the base of the spine)?
+- In the side view, find the rear end of the body: the back of the hips, above the hind legs. The tail should start there, at the last part of the back line.
+- tail_base_misplaced = true if the tail grows out of the middle of the back or the waist, clearly in front of the rear end of the hips, so that part of the back line continues behind the tail base.
+- tail_base_misplaced = false if the tail starts at the rear end of the back, at the top of the hips.
+
+Back view: a round tuft of fur seen above the hips in the back view is the tail pointing straight back toward the camera. This is normal. Do not use the back view to answer any question.
+
+pass = true only if front_tail_visible is false, tail_touching_body is false and tail_base_misplaced is false. If any of the three is true, pass = false.
+
+Look at the front view and the side view first, then fill the fields in this order:
+1. front_tail_visible_note: one short sentence in Korean saying whether the tail appears in the front view and, if so, where.
+2. tail_base_note: one short sentence in Korean saying where on the body the tail grows out in the side view (for example, how far it is from the rear end of the hips).
+3. side_tail_note: one or two short sentences in Korean. First say from where to where along the tail, beyond the base section, background can be seen below the tail (or that none can be seen), then say which way the tail points in the side view.
+4. front_tail_visible: your answer to question 1.
+5. tail_touching_body: your answer to question 2.
+6. tail_base_misplaced: your answer to question 3.
+7. pass: following the rule above.
+8. reason: one short sentence in Korean naming the view and the part of the tail your answer is based on.";
+
+        /// <summary>시험 창 설명 한 줄</summary>
+        public static string Describe(string version) => version switch
+        {
+            PromptV5 => "tc-v5 (곧은 꼬리 재생성본 전용): 앞모습(얼굴)에 꼬리가 보이면 실패, 옆모습(가장 넓은 이미지)에서 뿌리 구간(꼬리 길이 1/3) 밖 꼬리 아래 털이 몸 털과 한 덩어리면 실패 (좁아도 배경이 보이면 통과). 옆모습에서 꼬리 뿌리가 엉덩이 끝이 아니라 등 중간·허리에서 나오면 실패. 뒷모습 털 뭉치는 정상. 관찰 3칸 먼저, 셋 중 하나라도 실패면 실패",
+            PromptV4 => "tc-v4: tc-v3에서 '떠 있는 말린 꼬리는 안 닿음'과 예문을 빼고, 고리 안 배경은 틈 아님·꼬리 끝/늘어진 털이 얹히면 닿음·실 같은 틈도 닿음. 관찰(tail_tip, below_tip)을 먼저 적게 함",
+            PromptV1 => "tc-v1 (기본값): 어느 이미지든 꼬리와 몸 사이에 배경이 안 보이면 닿음. 뒤 이미지 겹침을 닿음으로 세는 헛경보가 있음",
+            PromptV2 => "tc-v2 (채택 안 함): 옆 이미지로만 판단, 정면·뒤 겹침은 닿음 아님, 틈이 확실하지 않으면 닿음",
+            PromptV3 => "tc-v3: 옆 이미지로만 판단, 정면·뒤 겹침은 무시, 말린 꼬리가 떠 있어도 틈이 보이면 안 닿음, 꼬리 뿌리는 제외하고 그 밖만 '모르겠으면 닿음'",
+            _ => version,
+        };
+
+        /// <summary>이 버전이 가로가 제일 넓은 이미지에 side view 이름표를 붙이는지</summary>
+        public static bool UsesSideLabel(string version) => version == PromptV2 || version == PromptV3 || version == PromptV4 || version == PromptV5;
+
+        /// <summary>판단 전에 관찰 칸을 먼저 채우게 하는 버전 (tc-v4 스키마)</summary>
+        public static bool UsesObservation(string version) => version == PromptV4;
+
+        /// <summary>곧은 꼬리 검사 (답이 닿음이 아니라 통과/실패, 두 질문·관찰 2칸). 정답표도 "통과/실패"</summary>
+        public static bool IsStraightCheck(string version) => version == PromptV5;
+
+        static (string System, string Question) PromptsOf(string version) => version switch
+        {
+            PromptV2 => (SystemPromptV2, QuestionPromptV2),
+            PromptV3 => (SystemPromptV3, QuestionPromptV3),
+            PromptV4 => (SystemPromptV4, QuestionPromptV4),
+            PromptV5 => (SystemPromptV5, QuestionPromptV5),
+            _ => (SystemPrompt, QuestionPrompt),
+        };
+
+        static JObject SchemaOf(string version) =>
+            IsStraightCheck(version) ? OutputSchemaV5 : UsesObservation(version) ? OutputSchemaV4 : OutputSchema;
+
         /// <summary>옆 이미지 이름표: 가로가 제일 넓은 이미지의 폭이 두 번째보다 이 배율 이상일 때만 붙임</summary>
         public const float SideWidthRatio = 1.25f;
 
@@ -107,6 +243,36 @@ reason: one short sentence in Korean about the side view, for example ""옆 이�
     ""reason"": { ""type"": ""string"" }
   },
   ""required"": [""touching"", ""reason""],
+  ""additionalProperties"": false
+}");
+
+        /// <summary>tc-v4: 관찰 두 칸을 touching 앞에 둠 (스키마 순서대로 채우게 하려는 것. 결과 원문 RawText로 순서를 확인)</summary>
+        static readonly JObject OutputSchemaV4 = JObject.Parse(@"{
+  ""type"": ""object"",
+  ""properties"": {
+    ""tail_tip"": { ""type"": ""string"" },
+    ""below_tip"": { ""type"": ""string"" },
+    ""touching"": { ""type"": ""boolean"" },
+    ""reason"": { ""type"": ""string"" }
+  },
+  ""required"": [""tail_tip"", ""below_tip"", ""touching"", ""reason""],
+  ""additionalProperties"": false
+}");
+
+        /// <summary>tc-v5: 관찰 두 칸 → 두 질문 답 → pass → reason 순서</summary>
+        static readonly JObject OutputSchemaV5 = JObject.Parse(@"{
+  ""type"": ""object"",
+  ""properties"": {
+    ""front_tail_visible_note"": { ""type"": ""string"" },
+    ""tail_base_note"": { ""type"": ""string"" },
+    ""side_tail_note"": { ""type"": ""string"" },
+    ""front_tail_visible"": { ""type"": ""boolean"" },
+    ""tail_touching_body"": { ""type"": ""boolean"" },
+    ""tail_base_misplaced"": { ""type"": ""boolean"" },
+    ""pass"": { ""type"": ""boolean"" },
+    ""reason"": { ""type"": ""string"" }
+  },
+  ""required"": [""front_tail_visible_note"", ""tail_base_note"", ""side_tail_note"", ""front_tail_visible"", ""tail_touching_body"", ""tail_base_misplaced"", ""pass"", ""reason""],
   ""additionalProperties"": false
 }");
 
@@ -244,7 +410,7 @@ reason: one short sentence in Korean about the side view, for example ""옆 이�
             if (status < 200 || status >= 300)
                 throw new TailCheckException(DescribeHttpError(status, text), status);
 
-            var outcome = ParseResponse(text);
+            var outcome = ParseResponse(text, IsStraightCheck(PromptVersion));
             outcome.Seconds = sw.Elapsed.TotalSeconds;
             if (Verbose)
                 Debug.Log($"[TailCheck] → {outcome.Result} (입력 {outcome.InputTokens}, 출력 {outcome.OutputTokens}토큰, ${outcome.CostUsd:0.00000}, {outcome.Seconds:0.0}s)");
@@ -253,9 +419,9 @@ reason: one short sentence in Korean about the side view, for example ""옆 이�
 
         JObject BuildRequest(IReadOnlyList<string> imagePaths)
         {
-            bool v2 = PromptVersion == PromptV2;
+            var (systemPrompt, questionPrompt) = PromptsOf(PromptVersion);
             int side = -1;
-            if (v2)
+            if (UsesSideLabel(PromptVersion))
             {
                 side = FindSideView(imagePaths, out var why);
                 if (side < 0) Debug.LogWarning($"[TailCheck] 옆 이미지 이름표 없이 보냄: {why}");
@@ -267,7 +433,7 @@ reason: one short sentence in Korean about the side view, for example ""옆 이�
             {
                 var path = imagePaths[i];
                 if (!File.Exists(path)) throw new TailCheckException($"이미지 파일 없음: {path}");
-                // 이미지마다 앞에 이름표 (vision 문서: 여러 장일 때 Image 1:, Image 2: 로 구분). tc-v2는 옆 이미지를 구분할 수 있을 때 view도 적음
+                // 이미지마다 앞에 이름표 (vision 문서: 여러 장일 때 Image 1:, Image 2: 로 구분). tc-v2·v3는 옆 이미지를 구분할 수 있을 때 view도 적음
                 var label = side < 0 ? $"Image {i + 1}:" : i == side ? $"Image {i + 1} (side view):" : $"Image {i + 1} (front or back view):";
                 content.Add(new JObject { ["type"] = "text", ["text"] = label });
                 content.Add(new JObject
@@ -281,19 +447,19 @@ reason: one short sentence in Korean about the side view, for example ""옆 이�
                     },
                 });
             }
-            content.Add(new JObject { ["type"] = "text", ["text"] = v2 ? QuestionPromptV2 : QuestionPrompt });
+            content.Add(new JObject { ["type"] = "text", ["text"] = questionPrompt });
 
             // temperature·top_p·top_k는 보내지 않음 (Haiku 5.5 문서: Omit). thinking은 기본 adaptive
             return new JObject
             {
                 ["model"] = Model,
                 ["max_tokens"] = MaxTokens,
-                ["system"] = v2 ? SystemPromptV2 : SystemPrompt,
+                ["system"] = systemPrompt,
                 ["messages"] = new JArray { new JObject { ["role"] = "user", ["content"] = content } },
                 ["output_config"] = new JObject
                 {
                     ["effort"] = Effort,
-                    ["format"] = new JObject { ["type"] = "json_schema", ["schema"] = OutputSchema.DeepClone() },
+                    ["format"] = new JObject { ["type"] = "json_schema", ["schema"] = SchemaOf(PromptVersion).DeepClone() },
                 },
             };
         }
@@ -322,7 +488,8 @@ reason: one short sentence in Korean about the side view, for example ""옆 이�
             return best;
         }
 
-        static TailCheckOutcome ParseResponse(string text)
+        /// <param name="straight">tc-v5 답 (pass·두 질문·관찰 칸). 아니면 touching</param>
+        static TailCheckOutcome ParseResponse(string text, bool straight = false)
         {
             JObject o;
             try { o = JObject.Parse(text); }
@@ -350,6 +517,33 @@ reason: one short sentence in Korean about the side view, for example ""옆 이�
             JObject answer;
             try { answer = JObject.Parse(outcome.RawText); }
             catch (Exception e) { throw new TailCheckException($"답이 JSON이 아님 ({e.Message}): {Truncate(outcome.RawText, 200)}"); }
+            if (straight)
+            {
+                foreach (var k in new[] { "pass", "front_tail_visible", "tail_touching_body", "tail_base_misplaced" })
+                    if (answer[k]?.Type != JTokenType.Boolean)
+                        throw new TailCheckException($"답에 {k}(true/false)가 없음: {Truncate(outcome.RawText, 200)}");
+                var modelPass = (bool)answer["pass"];
+                bool front = (bool)answer["front_tail_visible"], touch = (bool)answer["tail_touching_body"], misplaced = (bool)answer["tail_base_misplaced"];
+                bool questionsPass = !front && !touch && !misplaced;
+                // 12/22 밤: 세 질문 중 하나라도 실패면 실패 (사용자 결정). 모델 pass가 세 답과 어긋나면 경고하고,
+                // 질문 쪽이 실패인데 pass=true로 적었으면 실패로 둠 (붙음·뿌리 문제를 놓치지 않게). 반대(질문은 통과, pass=false)는 모델 pass를 따름
+                var pass = modelPass && questionsPass;
+                if (modelPass != questionsPass)
+                    Debug.LogWarning($"[TailCheck] tc-v5 pass({modelPass})가 세 질문 답과 맞지 않음 → {(pass ? "통과" : "실패")}로 둠: {Truncate(outcome.RawText, 200)}");
+                outcome.Result = new TailContactResult
+                {
+                    Pass = pass,
+                    Touching = !pass,
+                    FrontTailVisible = front,
+                    TailTouchingBody = touch,
+                    TailBaseMisplaced = misplaced,
+                    FrontNote = OneLine((string)answer["front_tail_visible_note"]),
+                    BaseNote = OneLine((string)answer["tail_base_note"]),
+                    SideNote = OneLine((string)answer["side_tail_note"]),
+                    Reason = OneLine((string)answer["reason"]) ?? "",
+                };
+                return outcome;
+            }
             if (answer["touching"]?.Type != JTokenType.Boolean)
                 throw new TailCheckException($"답에 touching(true/false)이 없음: {Truncate(outcome.RawText, 200)}");
 
@@ -358,6 +552,9 @@ reason: one short sentence in Korean about the side view, for example ""옆 이�
                 Touching = (bool)answer["touching"],
                 Reason = ((string)answer["reason"] ?? "").Replace('\n', ' ').Trim(),
             };
+            // tc-v4 관찰 칸 (없으면 null)
+            outcome.TailTip = ((string)answer["tail_tip"])?.Replace('\n', ' ').Trim();
+            outcome.BelowTip = ((string)answer["below_tip"])?.Replace('\n', ' ').Trim();
             return outcome;
         }
 
@@ -392,6 +589,16 @@ reason: one short sentence in Korean about the side view, for example ""옆 이�
         /// 이미지: ⌈w/28⌉ × ⌈h/28⌉ (vision 문서). Haiku 5.5는 긴 변 2,576px까지 줄이지 않고 1장 최대 4,784토큰.
         /// 텍스트: 프롬프트 + 구조화 출력이 붙이는 시스템 프롬프트 ≈ 800. 출력: 생각 + JSON ≈ 800 (12/16 1차 시험 평균 516)</summary>
         public const int EstTextTokens = 800, EstOutputTokens = 800;
+        /// <summary>tc-v4는 관찰 두 칸과 긴 프롬프트만큼 더 잡음</summary>
+        public const int EstOutputTokensV4 = 1000, EstTextTokensV4 = 1100;
+
+        /// <summary>tc-v5는 질문 둘·관찰 두 칸 (실측 전 추정)</summary>
+        public const int EstOutputTokensV5 = 1300, EstTextTokensV5 = 1650;
+
+        public static int EstOutputTokensOf(string version) =>
+            IsStraightCheck(version) ? EstOutputTokensV5 : UsesObservation(version) ? EstOutputTokensV4 : EstOutputTokens;
+        public static int EstTextTokensOf(string version) =>
+            IsStraightCheck(version) ? EstTextTokensV5 : UsesObservation(version) ? EstTextTokensV4 : EstTextTokens;
         const int UnknownImageTokens = 1600, MaxLongSide = 2576, MaxImageTokens = 4784;
 
         public static long EstimateImageTokens(string path)
@@ -408,11 +615,11 @@ reason: one short sentence in Korean about the side view, for example ""옆 이�
             return Math.Min(t, MaxImageTokens);
         }
 
-        public static double EstimateCost(IReadOnlyList<string> imagePaths, out long inputTokens, out long outputTokens)
+        public static double EstimateCost(IReadOnlyList<string> imagePaths, out long inputTokens, out long outputTokens, string version = null)
         {
-            inputTokens = EstTextTokens;
+            inputTokens = EstTextTokensOf(version);
             foreach (var p in imagePaths) inputTokens += EstimateImageTokens(p);
-            outputTokens = EstOutputTokens;
+            outputTokens = EstOutputTokensOf(version);
             return Cost(inputTokens, outputTokens);
         }
 
@@ -469,6 +676,8 @@ reason: one short sentence in Korean about the side view, for example ""옆 이�
             ".gif" => "image/gif",
             var ext => throw new TailCheckException($"지원하지 않는 이미지 형식: {ext} ({path})"),
         };
+
+        static string OneLine(string s) => s?.Replace('\n', ' ').Trim();
 
         static string Truncate(string s, int n) => s == null ? "" : s.Length <= n ? s : s.Substring(0, n) + "…";
     }

@@ -95,7 +95,7 @@ namespace MyLittleAngel.Creation.EditorTools
                 ("21. 비용 확인 창에서 취소 → POST 없음", SpendDeclined),
                 // 6일차: 꼬리 판단 → 자동 수정 최대 1회 → 재판단
                 ("22. 꼬리 안 닿음 → 수정 없음, 판단 1회", TailNotTouching),
-                ("23. 꼬리 닿음 → 수정 1회 → 떨어짐, 3D는 수정본에서", TailFixedOk),
+                ("23. 1차 닿음 + 확인 판단 닿음 → v3i5 재생성 1회(input_task_id 없음) → tc-v5 통과(tc-v1·확인 안 함) → 진행, 재시작해도 tc-v5 기록 재사용, 3D는 재생성본에서", TailFixedOk),
                 ("24. 수정 후에도 닿음 → 더 고치지 않고 수정본으로 진행", TailStillTouching),
                 ("25. 꼬리 판단 오류 → 수정 없이 확인 대기", TailCheckError),
                 ("26. 수정 작업 server_error → 재시도 없이 원래 이미지로", TailFixFailed),
@@ -103,7 +103,20 @@ namespace MyLittleAngel.Creation.EditorTools
                 ("28. 수정 폴링 중 취소 → 재시작 → 같은 수정 작업 이어서 (POST 1)", TailFixCancelResume),
                 ("29. 다시 만들기 → 수정 횟수 0으로, 판단 기록은 세트 번호로 쌓임", TailRegenerate),
                 ("30. 상한 직접 확인: 횟수 1인 job은 수정 POST 없음", TailFixLimitGuard),
-                ("31. 시작 확인 53 (꼬리 판단 있을 때), 잔액 52 → 시작 막힘", TailSpendPlan),
+                ("31. 시작 확인 59 (두 단계, 꼬리 처리 최대 2번), 예전 방식 53, 잔액 58 → 시작 막힘, 다시 만들기 18", TailSpendPlan),
+                // 12/22: 두 단계 꼬리 처리 (24~30은 확인 판단기 없이 = tail-detach 경로로 그대로 봄)
+                ("32. 1차 닿음 + 확인 안 닿음 → tail-detach (입력 = 리깅용 이미지)", TailConfirmNoDetach),
+                ("33. v3i5 재생성본 tc-v5 실패 → v3i5로 2번째 재생성 → tc-v5 통과, 3D는 2번째 재생성본, 과금 59", TailRegenStillTouching),
+                ("34. 재생성으로 가야 하는데 사진 없음 → 보내지 않고 원래 이미지, '괜찮아요' 막힘", TailRegenNoPhotos),
+                ("35. 예전 tail-detach 작업이 있는 job → 원래 이미지 확인 판단 없이 재사용, 재판단은 둘 다", TailOldDetachJobReuse),
+                // 12/22 저녁: 꼬리가 붙은 채로는 3D로 넘어가지 않음
+                ("36. 재생성본 2번 모두 tc-v5 실패 → '괜찮아요' 막힘(진행 거절), 이어하기도 막힘, 다시 만들기로 풀림", TailBlockedAfterTwo),
+                ("37. tail-detach본 재판단 하나라도 안 닿음(tc-v1만 닿음 / 확인 판단 실패) → 2번째 재생성 없이 진행, tc-v5 안 함", TailRecheckOneSaysNo),
+                ("38. 2번째 재생성 폴링 중 취소 → 재시작 → 같은 작업 이어서 (꼬리 처리 POST 2), 앞 판단·tc-v5 기록 다시 안 함", TailFix2CancelResume),
+                // 12/22 밤: 재생성 v3i5 + 재생성본은 곧은 꼬리 검사 tc-v5 한 번
+                ("39. tail-detach본도 둘 다 닿음 → v3i5 재생성 → tc-v5 통과 → 진행 (판단 5, 세트당 최대 6)", TailDetachThenRegenStraight),
+                ("40. 재생성본 tc-v5 오류 → 한 번 다시 판단 (통과면 진행), 2번 모두 오류 → '꼬리 확인을 못 했어요'로 막힘, 이어하기도 다시 판단 안 함", TailStraightCheckError),
+                ("41. 예전 v3h-regen 경로 job (확인 전, tc-v5 기록 없음) → 이어하기에서 같은 재생성 작업 재사용, tc-v5로 다시 봄", TailOldRegenRouteResume),
             };
 
             var sb = new StringBuilder("[MeshyPipelineFakeCheck]\n");
@@ -520,24 +533,392 @@ namespace MyLittleAngel.Creation.EditorTools
             s.E(f2.Balance == 977 - 47, $"과금 47 (잔액 {f2.Balance})");
         }
 
+        /// <summary>12/22: 1차(tc-v1 자리) 닿음 + 확인(TailCheckers.ConfirmPromptVersion 자리, 12/22부터 tc-v4) 닿음 → 재생성.
+        /// 12/22 밤: 재생성 프롬프트 v3i5, 재생성본은 곧은 꼬리 검사(tc-v5 자리) 한 번만</summary>
         static async Task TailFixedOk(Scenario s)
+        {
+            // 실제 모드 판단기 버전이 판단기에 있는 버전인지 (상수 오타면 실제 모드에서 판단기를 못 만듦). 호출 없음
+            s.E(Array.IndexOf(ClaudeTailContactChecker.PromptVersions, TailCheckers.ConfirmPromptVersion) >= 0,
+                $"확인 판단기 버전 {TailCheckers.ConfirmPromptVersion}이 ClaudeTailContactChecker.PromptVersions에 있음");
+            s.E(Array.IndexOf(ClaudeTailContactChecker.PromptVersions, TailCheckers.StraightPromptVersion) >= 0
+                && ClaudeTailContactChecker.IsStraightCheck(TailCheckers.StraightPromptVersion),
+                $"곧은 꼬리 검사 버전 {TailCheckers.StraightPromptVersion}이 판단기에 있고 통과/실패 검사임");
+            s.E(MeshyDefaults.TailRegenPromptVersion == "v3i5" && MeshyDefaults.PromptText(MeshyDefaults.TailRegenPromptVersion) == MeshyDefaults.R2PromptV3i5
+                && MeshyDefaults.DefaultPromptVersion == "v3f",
+                $"재생성 프롬프트 v3i5, 기본값은 v3f 그대로 ({MeshyDefaults.TailRegenPromptVersion}, {MeshyDefaults.DefaultPromptVersion})");
+            var f = NewFake();
+            var c = Checker(Yes, No);   // 재생성본(fix_) 답 No = tc-v5 통과
+            var cc = Checker(Yes, Yes); // 확인 판단기: 원래 이미지에 대한 답(Yes)만 씀
+            var st = c.StraightChecker;
+            var p = NewPipe(f, checker: c, confirm: cc, straight: st);
+            var job = await p.StartAsync(Photos, 0.5f);
+            s.E(job.State == JobState.AwaitingConfirm, $"확인 대기 ({job.State})");
+            s.E(f.Stats.TailFixPosts == 1 && f.Stats.PostsOf(I2I) == 2, $"재생성 POST 1 ({f.Stats})");
+            var fixId = job.Stage(StageNames.TailFix).TaskId;
+            s.E(fixId != null && f.InputOf(fixId) == null && f.IsTailFixTask(fixId), "재생성 요청: input_task_id 없음(사진으로 새로), 꼬리 처리(IsTailFix)로 셈");
+            s.E(job.TailFixRoute == TailFixRoutes.Regen && job.TailFixPrompt == MeshyDefaults.TailRegenVersion && MeshyDefaults.TailRegenVersion == "v3i5-regen",
+                $"경로·문구 기록 v3i5-regen ({job.TailFixRoute}, {job.TailFixPrompt})");
+            s.E(job.TailConfirm(1)?.Touching == true && job.TailConfirm(1).Checker == cc.Name,
+                $"원래 이미지 확인 판단 닿음 ({job.TailConfirm(1)})");
+            s.E(cc.Received.Count >= 1 && c.Received.Count > 0 && cc.Received[0].SequenceEqual(c.Received[0]), "확인 판단은 1차와 같은 이미지");
+            // 재생성본: tc-v5 한 번만 (tc-v1·확인 판단은 안 함)
+            var sr = job.TailStraight(1, 2);
+            s.E(st.Calls == 1 && sr?.Pass == true && sr.Touching == false && sr.Checker == st.Name,
+                $"재생성본 곧은 꼬리 검사 1회, 통과 ({st.Calls}, {sr})");
+            s.E(c.Calls == 1 && cc.Calls == 1 && job.TailCheck(1, 2) == null && job.TailConfirm(1, 2) == null,
+                $"재생성본은 tc-v1·확인 판단 안 함 (판단 {c.Calls}, 확인 {cc.Calls})");
+            s.E(st.Received.Count == 1 && st.Received[0].All(r => Path.GetFileName(r).StartsWith(DogCreationPipeline.FixPreviewPrefix)), "tc-v5는 재생성본 이미지로");
+            var saved = DogCreationJob.Load(job.Dir);
+            var ss = saved.TailStraight(1, 2);
+            s.E(saved.TailChecks.Count == 3 && ss?.Purpose == TailCheckRecord.PurposeStraight && ss.Pass == true
+                && ss.FrontTailVisible == false && ss.TailTouchingBody == false && !string.IsNullOrEmpty(ss.FrontNote) && !string.IsNullOrEmpty(ss.SideNote),
+                $"job.json: 판단 3개(1차·확인·tc-v5), tc-v5 통과·두 질문 답·관찰 칸 저장 ({saved.TailChecks.Count}, {ss})");
+            s.E(job.TailFixUsed && job.TailFixAttempts == 1 && job.TailFix2Attempts == 0 && !job.TailBlocked && AllFix(job.PreviewFiles()), "재생성본으로 진행, 미리보기는 fix_");
+
+            // 앱 재시작 → 이어하기: tc-v5 기록 재사용 (다시 검사 안 함)
+            var (f2, p2, j2) = Restart(job, c, cc, st);
+            await p2.RunAsync(j2);
+            s.E(j2.State == JobState.AwaitingConfirm && st.Calls == 1 && c.Calls == 1 && cc.Calls == 1 && f2.Stats.TailFixPosts == 1,
+                $"재시작 → 이어하기: 판단·tc-v5 다시 안 함, POST 없음 (tc-v5 {st.Calls}, {f2.Stats})");
+
+            await p2.ConfirmAsync(j2);
+            s.E(j2.State == JobState.Done, $"완료 ({j2.State})");
+            s.E(f2.InputOf(j2.Stage(Gen).TaskId) == fixId, "3D 입력 = 재생성 작업");
+            s.E(f2.Balance == 977 - 53 && c.Calls == 1 && cc.Calls == 1 && st.Calls == 1,
+                $"과금 53, 진행 중 다시 판단 안 함 (잔액 {f2.Balance}, 판단 {c.Calls}+확인 {cc.Calls}+tc-v5 {st.Calls})");
+        }
+
+        /// <summary>12/22: 1차 닿음 + 확인 안 닿음 → tail-detach (이전 이미지 고치기)</summary>
+        static async Task TailConfirmNoDetach(Scenario s)
         {
             var f = NewFake();
             var c = Checker(Yes, No);
-            var p = NewPipe(f, checker: c);
+            var cc = Checker(No, No);
+            var p = NewPipe(f, checker: c, confirm: cc);
             var job = await p.StartAsync(Photos, 0.5f);
             s.E(job.State == JobState.AwaitingConfirm, $"확인 대기 ({job.State})");
-            s.E(f.Stats.TailFixPosts == 1 && f.Stats.PostsOf(I2I) == 2, $"수정 POST 1 ({f.Stats})");
-            s.E(f.InputOf(job.Stage(StageNames.TailFix).TaskId) == job.Stage(I2I).TaskId, "수정 입력 = 리깅용 이미지 작업");
-            s.E(c.Calls == 2 && job.TailCheck(1, 1)?.Touching == true && job.TailCheck(1, 2)?.Touching == false,
-                $"판단 2회: 닿음 → 안 닿음 ({string.Join(" / ", job.TailChecks)})");
-            s.E(job.TailFixUsed && job.TailFixAttempts == 1 && AllFix(job.PreviewFiles()), "수정본으로 진행, 미리보기는 fix_");
-            s.E(c.Received[1].All(r => Path.GetFileName(r).StartsWith(DogCreationPipeline.FixPreviewPrefix)), "재판단은 수정본 이미지로");
+            var fixId = job.Stage(StageNames.TailFix).TaskId;
+            s.E(f.Stats.TailFixPosts == 1 && f.InputOf(fixId) == job.Stage(I2I).TaskId, $"수정 POST 1, 입력 = 리깅용 이미지 작업 ({f.Stats})");
+            s.E(job.TailFixRoute == TailFixRoutes.TailDetach && job.TailFixPrompt == MeshyDefaults.TailDetachVersion,
+                $"경로·문구 tail-detach ({job.TailFixRoute}, {job.TailFixPrompt})");
+            s.E(job.TailConfirm(1)?.Touching == false, $"확인 판단 안 닿음 ({job.TailConfirm(1)})");
+            s.E(c.Calls == 2 && cc.Calls == 2 && job.TailChecks.Count == 4 && job.TailFixUsed && !job.TailBlocked,
+                $"재판단 tc-v1·확인 각 1회, 기록 4개, 수정본으로 진행 ({string.Join(" / ", job.TailChecks)})");
 
             await p.ConfirmAsync(job);
-            s.E(job.State == JobState.Done, $"완료 ({job.State})");
-            s.E(f.InputOf(job.Stage(Gen).TaskId) == job.Stage(StageNames.TailFix).TaskId, "3D 입력 = 수정 작업");
-            s.E(f.Balance == 977 - 53 && c.Calls == 2, $"과금 53, 진행 중 다시 판단 안 함 (잔액 {f.Balance}, 판단 {c.Calls})");
+            s.E(job.State == JobState.Done && f.InputOf(job.Stage(Gen).TaskId) == fixId && f.Balance == 977 - 53, $"완료, 3D 입력 = 수정 작업, 과금 53 (잔액 {f.Balance})");
+        }
+
+        /// <summary>판단기: 원래 이미지·1번째 처리본·2번째 재생성본(fix2_)에 각각 답</summary>
+        static FakeTailContactChecker Checker3(FakeTailContactChecker.Answer original, FakeTailContactChecker.Answer fixedAnswer, FakeTailContactChecker.Answer fixed2) =>
+            new(original, fixedAnswer) { Fixed2 = fixed2, DelayMs = 10 };
+
+        static bool AllFix2(IEnumerable<string> files) =>
+            files.Any() && files.All(f => Path.GetFileName(f).StartsWith(DogCreationPipeline.Fix2PreviewPrefix));
+
+        /// <summary>12/22 저녁: 재생성본이 붙어 있음 → 2번째 재생성 → 떨어짐, 3D는 2번째 재생성본에서.
+        /// 12/22 밤: 재생성 둘 다 v3i5, 재생성본 판단은 tc-v5 자리 한 번씩</summary>
+        static async Task TailRegenStillTouching(Scenario s)
+        {
+            var f = NewFake();
+            var c = Checker3(Yes, Yes, No); // tc-v5 자리: 1번째 재생성본 실패, 2번째 통과
+            var cc = Checker3(Yes, Yes, No);
+            var st = c.StraightChecker;
+            var p = NewPipe(f, checker: c, confirm: cc, straight: st);
+            var job = await p.StartAsync(Photos, 0.5f);
+            s.E(job.State == JobState.AwaitingConfirm && job.TailFixRoute == TailFixRoutes.Regen && !job.TailBlocked,
+                $"확인 대기, 경로 재생성, 막히지 않음 ({job.State}, {job.TailFixRoute}, {job.TailBlocked})");
+            s.E(f.Stats.TailFixPosts == 2 && f.Stats.PostsOf(I2I) == 3 && job.TailFixAttempts == 1 && job.TailFix2Attempts == 1,
+                $"꼬리 처리 POST 2 (v3i5 1 + v3i5 1) ({f.Stats}, {job.TailFixAttempts}+{job.TailFix2Attempts})");
+            var fix2Id = job.Stage(StageNames.TailFix2).TaskId;
+            s.E(fix2Id != null && f.InputOf(fix2Id) == null && f.IsTailFixTask(fix2Id), "2번째 재생성: input_task_id 없음(사진으로 새로), 꼬리 처리로 셈");
+            s.E(job.TailFix2Prompt == MeshyDefaults.TailRegen2Version && MeshyDefaults.TailRegen2Version == "v3i5-regen"
+                && MeshyDefaults.PromptText(MeshyDefaults.TailRegen2PromptVersion) == MeshyDefaults.R2PromptV3i5,
+                $"2번째 문구 v3i5 ({job.TailFix2Prompt})");
+            s.E(job.TailStraight(1, 2)?.Pass == false && job.TailStraight(1, 3)?.Pass == true,
+                $"1번째 재생성본 tc-v5 실패, 2번째 통과 ({job.TailStraight(1, 2)}, {job.TailStraight(1, 3)})");
+            s.E(c.Calls == 1 && cc.Calls == 1 && st.Calls == 2 && job.TailChecks.Count == 4,
+                $"판단 4개 (원래 tc-v1·확인 + 재생성본마다 tc-v5) ({string.Join(" / ", job.TailChecks)})");
+            s.E(st.Received.Count == 2 && st.Received[1].All(r => Path.GetFileName(r).StartsWith(DogCreationPipeline.Fix2PreviewPrefix)), "2번째 tc-v5는 fix2_ 이미지로");
+            s.E(job.TailFix2Used && AllFix2(job.PreviewFiles()) && job.BuildImageStage == StageNames.TailFix2, "2번째 재생성본으로 진행, 미리보기는 fix2_");
+            var saved = DogCreationJob.Load(job.Dir);
+            s.E(saved.TailFix2Attempts == 1 && saved.TailFix2Used && saved.TailFix2Prompt == MeshyDefaults.TailRegen2Version && saved.TailChecks.Count == 4 && !saved.TailBlocked,
+                "job.json: tailFix2Attempts·Used·Prompt, 판단 4개, 막힘 아님");
+
+            await p.RunAsync(job);
+            s.E(f.Stats.TailFixPosts == 2 && c.Calls == 1 && cc.Calls == 1 && st.Calls == 2, $"이어하기해도 추가 요청·판단 없음 ({f.Stats}, tc-v5 {st.Calls})");
+            await p.ConfirmAsync(job);
+            s.E(job.State == JobState.Done && f.InputOf(job.Stage(Gen).TaskId) == fix2Id, "완료, 3D 입력 = 2번째 재생성 작업");
+            s.E(f.Balance == 977 - 59, $"과금 59 = 47 + 꼬리 처리 2번 × 6 (잔액 {f.Balance})");
+        }
+
+        /// <summary>12/22 저녁: 2번 처리 뒤에도 꼬리가 붙음 → 확인('괜찮아요') 막힘. 다시 만들기만 가능.
+        /// 12/22 밤: 재생성본 2개 모두 tc-v5 실패</summary>
+        static async Task TailBlockedAfterTwo(Scenario s)
+        {
+            var f = NewFake();
+            var c = Checker3(Yes, Yes, Yes);
+            var cc = Checker3(Yes, Yes, Yes);
+            var st = c.StraightChecker;
+            var p = NewPipe(f, checker: c, confirm: cc, straight: st);
+            var job = await p.StartAsync(Photos, 0.5f);
+            s.E(job.State == JobState.AwaitingConfirm && job.TailBlocked && !string.IsNullOrEmpty(job.TailBlockedReason),
+                $"확인 대기, 막힘 ({job.State}, {job.TailBlocked}, {job.TailBlockedReason})");
+            s.E(f.Stats.TailFixPosts == 2 && job.TailFixTotalAttempts == 2, $"꼬리 처리 POST 2에서 멈춤 (3번째 없음) ({f.Stats})");
+            s.E(c.Calls == 1 && cc.Calls == 1 && st.Calls == 2 && job.TailChecks.Count == 4
+                && job.TailStraight(1, 2)?.Pass == false && job.TailStraight(1, 3)?.Pass == false,
+                $"판단 4개, tc-v5 2번 모두 실패 ({string.Join(" / ", job.TailChecks)})");
+            s.E(DogCreationJob.Load(job.Dir).TailBlocked, "job.json에 tailBlocked");
+
+            var before = f.Stats.TotalPosts;
+            var ex = await Catch(() => p.ConfirmAsync(job));
+            s.E(ex is InvalidOperationException && ex.Message == DogCreationPipeline.TailBlockedMessage && f.Stats.TotalPosts == before && !job.Confirmed,
+                $"진행(괜찮아요) 거절, 3D POST 0 ({ex?.Message}, {f.Stats})");
+
+            // 확인을 받은 것처럼 고친 job.json으로 이어해도 3D로 가지 않음
+            job.Confirmed = true;
+            job.Save();
+            var (f2, p2, j2) = Restart(job, c, cc, st);
+            await p2.RunAsync(j2);
+            s.E(j2.State == JobState.AwaitingConfirm && !j2.Confirmed && j2.TailBlocked && f2.Stats.PostsOf(Gen) == 0 && f2.Stats.TailFixPosts == 2,
+                $"확인 표시가 있어도 이어하기 → 막힌 확인 대기, 3D·꼬리 POST 없음 ({j2.State}, {f2.Stats})");
+
+            // 다시 만들기: 새 이미지 세트 → 막힘 풀림
+            c.Original = No;
+            await p2.RegenerateAsync(j2);
+            s.E(j2.ImageSet == 2 && !j2.TailBlocked && j2.TailFixTotalAttempts == 0 && !j2.TailFix2Used && j2.State == JobState.AwaitingConfirm,
+                $"다시 만들기 → 세트 2, 막힘 풀림, 꼬리 처리 0 ({j2.ImageSet}, {j2.TailBlocked})");
+            await p2.ConfirmAsync(j2);
+            s.E(j2.State == JobState.Done && f2.InputOf(j2.Stage(Gen).TaskId) == j2.Stage(I2I).TaskId, "새 이미지로 완료");
+        }
+
+        /// <summary>12/22 저녁: 1번째 처리본 재판단에서 tc-v1만 닿음(확인 안 닿음) → 2번째 재생성 없이 진행.
+        /// 12/22 밤: 재생성본은 tc-v5로 보므로 이 규칙은 tail-detach본에만 (원래 이미지 확인 판단 안 닿음 → tail-detach)</summary>
+        static async Task TailRecheckOneSaysNo(Scenario s)
+        {
+            var f = NewFake();
+            var c = Checker3(Yes, Yes, Yes);
+            var cc = Checker3(No, No, No); // 원래 이미지 확인 안 닿음 → tail-detach, 처리본 확인 안 닿음
+            var st = c.StraightChecker;
+            var p = NewPipe(f, checker: c, confirm: cc, straight: st);
+            var job = await p.StartAsync(Photos, 0.5f);
+            s.E(job.TailFixRoute == TailFixRoutes.TailDetach && job.TailCheck(1, 2)?.Touching == true && job.TailConfirm(1, 2)?.Touching == false,
+                $"tail-detach본 재판단: tc-v1 닿음, 확인 안 닿음 ({job.TailFixRoute}, {job.TailCheck(1, 2)}, {job.TailConfirm(1, 2)})");
+            s.E(f.Stats.TailFixPosts == 1 && job.TailFix2Attempts == 0 && job.Stage(StageNames.TailFix2).IsEmpty && !job.TailBlocked,
+                $"2번째 재생성 없음, 막히지 않음 ({f.Stats})");
+            s.E(job.TailFixUsed && !job.TailFix2Used && AllFix(job.PreviewFiles()) && c.Calls == 2 && cc.Calls == 2 && st.Calls == 0,
+                $"1번째 처리본으로 확인 대기, 판단 4개, tail-detach본은 tc-v5 안 함 (tc-v5 {st.Calls})");
+
+            await p.ConfirmAsync(job);
+            s.E(job.State == JobState.Done && f.InputOf(job.Stage(Gen).TaskId) == job.Stage(StageNames.TailFix).TaskId && f.Balance == 977 - 53,
+                $"완료, 3D 입력 = 1번째 처리본, 과금 53 (잔액 {f.Balance})");
+
+            // 재판단 확인 판단이 실패해도 '둘 다 닿음'이 아니므로 진행.
+            // NewFake()는 job 폴더(BaseDir)와 가짜 서버 상태를 비우므로 첫 job을 다 쓴 뒤에 부름 (12/22: 앞에 두어 첫 job의 사진이 지워졌음)
+            var f3 = NewFake();
+            var c3 = Checker3(Yes, Yes, Yes);
+            var cc3 = new FakeTailContactChecker(No, Err) { DelayMs = 10 }; // 원래 이미지 안 닿음 → tail-detach, 처리본 확인 판단 실패
+            var j3 = await NewPipe(f3, checker: c3, confirm: cc3, straight: c3.StraightChecker).StartAsync(Photos, 0.5f);
+            s.E(j3.TailFixRoute == TailFixRoutes.TailDetach && j3.TailConfirm(1, 2)?.Touching == null && f3.Stats.TailFixPosts == 1
+                && !j3.TailBlocked && j3.State == JobState.AwaitingConfirm,
+                $"재판단 확인 판단 실패 → 그대로 진행 ({j3.TailConfirm(1, 2)}, {f3.Stats})");
+        }
+
+        /// <summary>12/22 저녁: 2번째 재생성 폴링 중 취소 → 재시작 → 같은 작업 이어서 (꼬리 처리 POST 2), 앞 판단 다시 안 함.
+        /// 12/22 밤: 1번째 재생성본의 tc-v5 기록도 다시 안 봄</summary>
+        static async Task TailFix2CancelResume(Scenario s)
+        {
+            var f = NewFake(sc => sc.StageSeconds = 1.5f);
+            var c = Checker3(Yes, Yes, No);
+            var cc = Checker3(Yes, Yes, No);
+            var st = c.StraightChecker;
+            var p = NewPipe(f, checker: c, confirm: cc, straight: st);
+            var cts = new CancellationTokenSource();
+            DogCreationJob job = null;
+            p.JobChanged += j => job = j;
+            p.Progress += pr =>
+            {
+                if (pr.Stage == StageNames.TailFix2 && job?.Stage(StageNames.TailFix2).TaskId != null) cts.Cancel();
+            };
+            var ex = await Catch(() => p.StartAsync(Photos, 0.5f, cts.Token));
+            s.E(ex is OperationCanceledException, $"취소 ({ex?.GetType().Name})");
+            var fix2Id = job?.Stage(StageNames.TailFix2).TaskId;
+            s.E(job?.State == JobState.Paused && fix2Id != null && job.TailFix2Attempts == 1 && job.TailChecks.Count == 3 && job.TailStraight(1, 2)?.Pass == false,
+                $"Paused, 2번째 재생성 id 저장, 횟수 1, 판단 3 (원래 tc-v1·확인 + 1번째 재생성본 tc-v5 실패) ({job?.State}, {job?.TailChecks.Count})");
+
+            var (f2, p2, j2) = Restart(job, c, cc, st);
+            await p2.RunAsync(j2);
+            s.E(j2.Stage(StageNames.TailFix2).Mode == DogCreationPipeline.ModePoll && j2.Stage(StageNames.TailFix2).TaskId == fix2Id,
+                $"같은 2번째 재생성 작업 이어서 폴링 ({j2.Stage(StageNames.TailFix2).Mode})");
+            s.E(f2.Stats.TailFixPosts == 2 && j2.Stage(StageNames.TailFix).Mode == DogCreationPipeline.ModeReuse,
+                $"꼬리 처리 POST 2 그대로, 1번째 처리본 재사용 ({f2.Stats})");
+            s.E(c.Calls == 1 && cc.Calls == 1 && st.Calls == 2 && j2.TailChecks.Count == 4 && j2.TailStraight(1, 3)?.Pass == true,
+                $"재시작 뒤 2번째 재생성본 tc-v5만 (판단 {c.Calls}+확인 {cc.Calls}+tc-v5 {st.Calls}, 기록 {j2.TailChecks.Count})");
+            s.E(j2.TailFix2Used && !j2.TailBlocked && j2.State == JobState.AwaitingConfirm && AllFix2(j2.PreviewFiles()), "2번째 재생성본으로 확인 대기");
+        }
+
+        /// <summary>12/22 밤: tail-detach본도 tc-v1·확인 둘 다 닿음 → v3i5로 2번째 재생성 → 재생성본이라 tc-v5 → 통과 → 진행.
+        /// 판단은 원래 2 + tail-detach본 2 + 2번째 재생성본 1 = 5 (세트당 최대)</summary>
+        static async Task TailDetachThenRegenStraight(Scenario s)
+        {
+            var f = NewFake();
+            var c = Checker3(Yes, Yes, No);  // 원래 닿음, tail-detach본 닿음, 2번째 재생성본 tc-v5 통과
+            var cc = Checker3(No, Yes, No);  // 원래 확인 안 닿음 → tail-detach, tail-detach본 확인 닿음
+            var st = c.StraightChecker;
+            var p = NewPipe(f, checker: c, confirm: cc, straight: st);
+            var job = await p.StartAsync(Photos, 0.5f);
+            s.E(job.TailFixRoute == TailFixRoutes.TailDetach && job.TailCheck(1, 2)?.Touching == true && job.TailConfirm(1, 2)?.Touching == true,
+                $"tail-detach본 재판단: tc-v1·확인 둘 다 닿음 ({job.TailFixRoute}, {job.TailCheck(1, 2)}, {job.TailConfirm(1, 2)})");
+            var fix2Id = job.Stage(StageNames.TailFix2).TaskId;
+            s.E(f.Stats.TailFixPosts == 2 && job.TailFix2Attempts == 1 && fix2Id != null && f.InputOf(fix2Id) == null
+                && job.TailFix2Prompt == MeshyDefaults.TailRegen2Version,
+                $"2번째는 v3i5 재생성 (사진으로 새로) ({f.Stats}, {job.TailFix2Prompt})");
+            s.E(job.TailStraight(1, 2) == null && job.TailStraight(1, 3)?.Pass == true && job.TailCheck(1, 3) == null && job.TailConfirm(1, 3) == null,
+                $"tail-detach본은 tc-v5 안 함, 2번째 재생성본은 tc-v5만 ({job.TailStraight(1, 3)})");
+            s.E(c.Calls == 2 && cc.Calls == 2 && st.Calls == 1 && job.TailChecks.Count == 5 && TailCheckers.MaxChecksPerSet == 6,
+                $"판단 5 (세트당 최대 {TailCheckers.MaxChecksPerSet} = tc-v5 오류 다시 판단 1번 포함) ({string.Join(" / ", job.TailChecks)})");
+            s.E(job.TailFix2Used && !job.TailBlocked && job.State == JobState.AwaitingConfirm && AllFix2(job.PreviewFiles()), "2번째 재생성본으로 확인 대기");
+
+            await p.ConfirmAsync(job);
+            s.E(job.State == JobState.Done && f.InputOf(job.Stage(Gen).TaskId) == fix2Id && f.Balance == 977 - 59,
+                $"완료, 3D 입력 = 2번째 재생성 작업, 과금 59 (잔액 {f.Balance})");
+        }
+
+        /// <summary>12/22 밤 (사용자 결정): 재생성본 tc-v5가 오류 → 한 번 다시 판단. 그래도 오류면 '괜찮아요' 막고 "꼬리 확인을 못 했어요" 안내.
+        /// "꼬리가 붙은 채로는 3D로 안 넘어감" 규칙: 확인 못 한 이미지도 넘기지 않음</summary>
+        static async Task TailStraightCheckError(Scenario s)
+        {
+            // ---- 가: 1번 오류 → 다시 판단 → 통과 → 진행 ----
+            var f = NewFake();
+            var c = Checker(Yes, No);
+            c.StraightErrorsFirst = 1;
+            var cc = Checker(Yes, Yes);
+            var st = c.StraightChecker;
+            var job = await NewPipe(f, checker: c, confirm: cc, straight: st).StartAsync(Photos, 0.5f);
+            var straightRecs = job.TailChecks.Where(t => t.Purpose == TailCheckRecord.PurposeStraight).ToList();
+            s.E(st.Calls == 2 && straightRecs.Count == 2 && straightRecs[0].Pass == null && !string.IsNullOrEmpty(straightRecs[0].Error)
+                && job.TailStraight(1, 2)?.Pass == true && job.TailStraightCount(1, 2) == 2,
+                $"가: tc-v5 오류 1번 → 다시 판단해 통과, 기록 2개 ({string.Join(" / ", straightRecs)})");
+            s.E(f.Stats.TailFixPosts == 1 && job.TailFix2Attempts == 0 && !job.TailBlocked && job.TailFixUsed && job.State == JobState.AwaitingConfirm,
+                $"가: 2번째 재생성 없이 재생성본으로 확인 대기, 막히지 않음 ({f.Stats}, {job.State})");
+
+            // ---- 나: 2번 모두 오류 → 막힘 (2번째 재생성도 하지 않음) ----
+            // NewFake()는 job 폴더를 비우므로 가 job을 다 본 뒤에 부름
+            var f2 = NewFake();
+            var c2 = Checker(Yes, No);
+            c2.StraightFixed = Err;
+            var cc2 = Checker(Yes, Yes);
+            var st2 = c2.StraightChecker;
+            var p2 = NewPipe(f2, checker: c2, confirm: cc2, straight: st2);
+            var j2 = await p2.StartAsync(Photos, 0.5f);
+            s.E(st2.Calls == 2 && j2.TailStraightCount(1, 2) == 2 && j2.TailStraight(1, 2)?.Pass == null && j2.TailChecks.Count == 4,
+                $"나: tc-v5 2번 모두 오류 (판단 4 = 원래 2 + tc-v5 2) ({string.Join(" / ", j2.TailChecks)})");
+            s.E(j2.State == JobState.AwaitingConfirm && j2.TailBlocked && j2.TailBlockedUnchecked
+                && DogCreationPipeline.BlockedMessageOf(j2) == DogCreationPipeline.TailUncheckedMessage
+                && DogCreationPipeline.TailUncheckedMessage == "꼬리 확인을 못 했어요. 다시 만들기를 눌러 주세요",
+                $"나: 확인 대기, 막힘, 안내 '꼬리 확인을 못 했어요' ({j2.State}, {j2.TailBlockedReason})");
+            s.E(f2.Stats.TailFixPosts == 1 && j2.TailFix2Attempts == 0 && j2.Stage(StageNames.TailFix2).IsEmpty,
+                $"나: 2번째 재생성 안 함 (확인 못 한 것은 붙음이 아님) ({f2.Stats})");
+            var saved = DogCreationJob.Load(j2.Dir);
+            s.E(saved.TailBlocked && saved.TailBlockedUnchecked, "나: job.json에 tailBlocked·tailBlockedUnchecked");
+
+            var before = f2.Stats.TotalPosts;
+            var ex = await Catch(() => p2.ConfirmAsync(j2));
+            s.E(ex is InvalidOperationException && ex.Message == DogCreationPipeline.TailUncheckedMessage && f2.Stats.TotalPosts == before && !j2.Confirmed,
+                $"나: 진행(괜찮아요) 거절, 3D POST 0 ({ex?.Message}, {f2.Stats})");
+
+            // 재시작 → 이어하기: 오류 2번이 기록돼 있으므로 다시 판단하지 않고 그대로 막힘
+            var (f3, p3, j3) = Restart(j2, c2, cc2, st2);
+            await p3.RunAsync(j3);
+            s.E(st2.Calls == 2 && j3.TailBlocked && j3.TailBlockedUnchecked && j3.State == JobState.AwaitingConfirm && f3.Stats.TailFixPosts == 1,
+                $"나: 이어하기해도 tc-v5 다시 안 함, 그대로 막힘 (tc-v5 {st2.Calls}, {f3.Stats})");
+
+            // 다시 만들기 → 새 이미지 세트: 막힘 풀림, 꼬리 확인 못 함 표시도 지워짐
+            c2.Original = No;
+            await p3.RegenerateAsync(j3);
+            s.E(!j3.TailBlocked && !j3.TailBlockedUnchecked && j3.ImageSet == 2 && j3.State == JobState.AwaitingConfirm,
+                $"나: 다시 만들기 → 막힘·확인 못 함 표시 풀림 (세트 {j3.ImageSet}, {j3.State})");
+        }
+
+        /// <summary>12/22 밤: 12/22 밤 전에 만든 job (경로 v3h-regen, 재생성본을 tc-v1·확인으로 봄, 확인 전) → 이어하기:
+        /// 같은 재생성 작업 재사용, 재생성본은 tc-v5로 다시 봄 ('괜찮아요' 전에 새 규칙으로)</summary>
+        static async Task TailOldRegenRouteResume(Scenario s)
+        {
+            s.E(TailFixRoutes.IsRegen("v3h-regen") && TailFixRoutes.IsRegen(TailFixRoutes.Regen) && !TailFixRoutes.IsRegen(TailFixRoutes.TailDetach)
+                && !TailFixRoutes.IsRegen(TailFixRoutes.None) && !TailFixRoutes.IsRegen(null),
+                "IsRegen: v3h-regen·v3i5-regen은 재생성, tail-detach·none·null은 아님");
+            var f = NewFake();
+            var c = Checker(Yes, No);
+            var cc = Checker(Yes, No); // 원래 확인 닿음 → 재생성, 재생성본 확인 안 닿음
+            // 12/22 밤 전처럼: 곧은 꼬리 검사기 없이 → 재생성본은 tc-v1·확인으로 봄
+            var job = await NewPipe(f, checker: c, confirm: cc).StartAsync(Photos, 0.5f);
+            s.E(job.State == JobState.AwaitingConfirm && job.TailCheck(1, 2) != null && job.TailConfirm(1, 2) != null && job.TailStraight(1, 2) == null,
+                $"예전 방식 1차 실행: 재생성본 tc-v1·확인 기록, tc-v5 없음 ({string.Join(" / ", job.TailChecks)})");
+            var fixId = job.Stage(StageNames.TailFix).TaskId;
+            job.TailFixRoute = "v3h-regen";
+            job.TailFixPrompt = "v3h-regen";
+            job.Save();
+
+            var st = c.StraightChecker;
+            var (f2, p2, j2) = Restart(job, c, cc, st);
+            await p2.RunAsync(j2);
+            s.E(j2.TailFixRoute == "v3h-regen" && j2.Stage(StageNames.TailFix).TaskId == fixId && j2.Stage(StageNames.TailFix).Mode == DogCreationPipeline.ModeReuse
+                && f2.Stats.TailFixPosts == 1,
+                $"예전 경로 그대로, 같은 재생성 작업 재사용, 새 POST 없음 ({j2.TailFixRoute}, {j2.Stage(StageNames.TailFix).Mode}, {f2.Stats})");
+            s.E(st.Calls == 1 && j2.TailStraight(1, 2)?.Pass == true && c.Calls == 2 && cc.Calls == 2,
+                $"확인 전이라 재생성본을 tc-v5로 다시 봄, 원래 이미지 판단은 다시 안 함 ({j2.TailStraight(1, 2)}, 판단 {c.Calls}+확인 {cc.Calls})");
+            s.E(j2.State == JobState.AwaitingConfirm && j2.TailFixUsed && !j2.TailBlocked && j2.TailFix2Attempts == 0, "재생성본으로 확인 대기");
+        }
+
+        /// <summary>12/22: 재생성으로 가야 하는데 사진 파일이 없음 → 보내지 않고 원래 이미지로 (FallBackToOriginal)</summary>
+        static async Task TailRegenNoPhotos(Scenario s)
+        {
+            var f = NewFake();
+            var c = Checker(Yes, No);
+            var cc = Checker(Yes, Yes);
+            // 확인 판단 중에 사진이 사라짐 (시작할 때는 있어야 하므로 판단 사이에 지움)
+            cc.OnCheck = paths =>
+            {
+                var jobDir = Path.GetDirectoryName(Path.GetDirectoryName(paths[0]));
+                foreach (var ph in Directory.GetFiles(Path.Combine(jobDir, "input"), "photo_*.jpg")) File.Delete(ph);
+            };
+            var job = await NewPipe(f, checker: c, confirm: cc).StartAsync(Photos, 0.5f);
+            s.E(job.State == JobState.AwaitingConfirm && job.InputPhotos().Length == 0, $"확인 대기, 사진 없음 ({job.State}, {job.InputPhotos().Length})");
+            s.E(f.Stats.TailFixPosts == 0 && f.Stats.PostsOf(I2I) == 1 && job.TailFixAttempts == 0, $"재생성 POST 0 ({f.Stats})");
+            s.E(job.TailFixRoute == TailFixRoutes.Regen && !job.TailFixUsed && !AllFix(job.PreviewFiles()), $"경로는 재생성으로 기록, 원래 이미지로 진행 ({job.TailFixRoute})");
+            s.E(job.Stage(StageNames.TailFix).Error?.Contains("사진") == true, $"이유 기록 ({job.Stage(StageNames.TailFix).Error})");
+            s.E(c.Calls == 1 && job.TailCheck(1, 2) == null, $"재판단 안 함 ({c.Calls})");
+            // 12/22 저녁: 원래 이미지에서 둘 다 닿았는데 다시 만들 수 없음 → 붙은 채로 3D에 가지 않음
+            s.E(job.TailBlocked && DogCreationJob.Load(job.Dir).TailBlocked, $"'괜찮아요' 막힘 ({job.TailBlockedReason})");
+            var ex = await Catch(() => NewPipe(f, checker: c, confirm: cc).ConfirmAsync(job));
+            s.E(ex is InvalidOperationException && f.Stats.PostsOf(Gen) == 0, $"진행 거절, 3D POST 0 ({ex?.Message})");
+        }
+
+        /// <summary>12/22: 경로 기록이 생기기 전의 job (tail-detach 수정 작업이 이미 있음) → 확인 판단 없이 그 작업 재사용</summary>
+        static async Task TailOldDetachJobReuse(Scenario s)
+        {
+            var f = NewFake();
+            var job = await NewPipe(f, checker: Checker(Yes, No)).StartAsync(Photos, 0.5f); // 확인 판단기 없음 = 예전처럼 tail-detach
+            var fixId = job.Stage(StageNames.TailFix).TaskId;
+            s.E(fixId != null && job.TailFixPrompt == MeshyDefaults.TailDetachVersion && f.Stats.TailFixPosts == 1, $"1차 실행: tail-detach 1회 ({f.Stats})");
+            // 12/22 이전 job.json처럼: 경로 기록 없음, 재판단 전에 앱이 꺼짐
+            job.TailFixRoute = null;
+            job.TailChecks.RemoveAll(t => t.Round == 2);
+            job.Save();
+
+            var c2 = Checker(Yes, No);
+            var cc = Checker(Yes, Yes); // 불렸다면 v3h로 갔을 답
+            var (f2, p2, j2) = Restart(job, c2, cc);
+            await p2.RunAsync(j2);
+            // 원래 이미지의 확인 판단은 하지 않음 (예전 경로 재사용). 12/22 저녁부터 수정본 재판단은 tc-v1 + 확인 둘 다
+            s.E(j2.TailConfirm(1) == null && cc.Calls == 1 && j2.TailConfirm(1, 2) != null,
+                $"원래 이미지 확인 판단 안 함, 재판단 확인 1회 ({cc.Calls})");
+            s.E(f2.Stats.TailFixPosts == 1 && j2.Stage(StageNames.TailFix).TaskId == fixId && j2.Stage(StageNames.TailFix).Mode == DogCreationPipeline.ModeReuse,
+                $"같은 수정 작업 재사용, 새 POST 없음 ({j2.Stage(StageNames.TailFix).Mode}, {f2.Stats})");
+            s.E(j2.TailFixRoute == TailFixRoutes.TailDetach && j2.TailFixUsed && j2.State == JobState.AwaitingConfirm,
+                $"경로 tail-detach로 채움, 수정본으로 확인 대기 ({j2.TailFixRoute}, {j2.State})");
+            s.E(c2.Calls == 1 && j2.TailCheck(1, 2) != null && !j2.TailBlocked && j2.TailFix2Attempts == 0,
+                $"재판단 1회 (tc-v1 안 닿음 → 2번째 재생성 없음) ({c2.Calls})");
         }
 
         static async Task TailStillTouching(Scenario s)
@@ -665,14 +1046,31 @@ namespace MyLittleAngel.Creation.EditorTools
         {
             var asked = new List<SpendPlan>();
             var f = NewFake();
-            var p = NewPipe(f, plan => { asked.Add(plan); return Task.FromResult(true); }, Checker(Yes, No));
+            // 12/22 저녁: 두 단계(확인 판단기 있음)는 꼬리 처리 최대 2번 → 47 + 12 = 59
+            s.E(MeshyDefaults.R2MaxCost == 59 && MeshyDefaults.TailFixRounds == 2, $"R2MaxCost 59 ({MeshyDefaults.R2MaxCost}, 꼬리 처리 {MeshyDefaults.TailFixRounds}번)");
+            var c31 = Checker3(Yes, Yes, No); // 재생성본 tc-v5: 1번째 실패, 2번째 통과
+            var p = NewPipe(f, plan => { asked.Add(plan); return Task.FromResult(true); }, c31, Checker3(Yes, Yes, No), c31.StraightChecker);
             var job = await p.StartAsync(Photos, 0.5f);
-            s.E(asked.Count == 1 && asked[0].Credits == 53, $"시작 확인 53 ({asked.FirstOrDefault()?.Credits})");
-            s.E(f.Stats.TailFixPosts == 1 && asked.Count == 1, $"자동 수정은 시작 때 받은 확인으로 진행 (추가 확인 없음) ({asked.Count})");
+            s.E(asked.Count == 1 && asked[0].Credits == 59, $"시작 확인 59 ({asked.FirstOrDefault()?.Credits})");
+            s.E(asked.Count == 1 && asked[0].Stages.Contains(MeshyDefaults.AutoTailFixSpendLabel) && asked[0].Reason.Contains("최대 2번"),
+                $"단계 이름: {MeshyDefaults.AutoTailFixSpendLabel}, 문구 '{asked.FirstOrDefault()?.Reason}' ({string.Join(" → ", asked.FirstOrDefault()?.Stages ?? new List<string>())})");
+            s.E(f.Stats.TailFixPosts == 2 && asked.Count == 1, $"꼬리 처리 2번 모두 시작 때 받은 확인으로 진행 (추가 확인 없음) ({asked.Count}, {f.Stats})");
 
-            f = NewFake(balance: 52);
-            var ex = await Catch(() => NewPipe(f, checker: Checker(No, No)).StartAsync(Photos, 0.5f));
-            s.E(ex is MeshyException { Kind: MeshyErrorKind.Credits } && f.Stats.TotalPosts == 0, $"잔액 52 → Credits, POST 0 ({ex?.Message})");
+            // 확인 판단기 없음(예전 방식): 꼬리 처리 최대 1번 → 53
+            var asked1 = new List<SpendPlan>();
+            await NewPipe(NewFake(), plan => { asked1.Add(plan); return Task.FromResult(true); }, Checker(Yes, No)).StartAsync(Photos, 0.5f);
+            s.E(asked1.Count == 1 && asked1[0].Credits == 53, $"확인 판단기 없으면 시작 확인 53 ({asked1.FirstOrDefault()?.Credits})");
+
+            f = NewFake(balance: 58);
+            var ex = await Catch(() => NewPipe(f, checker: Checker(No, No), confirm: Checker(No, No)).StartAsync(Photos, 0.5f));
+            s.E(ex is MeshyException { Kind: MeshyErrorKind.Credits } && f.Stats.TotalPosts == 0, $"잔액 58 → Credits, POST 0 ({ex?.Message})");
+
+            // 다시 만들기 확인도 6 + 꼬리 처리 최대 2번 12 = 18
+            var asked2 = new List<SpendPlan>();
+            var p2 = NewPipe(NewFake(), plan => { asked2.Add(plan); return Task.FromResult(true); }, Checker(No, No), Checker(No, No));
+            var j2 = await p2.StartAsync(Photos, 0.5f);
+            await p2.RegenerateAsync(j2);
+            s.E(asked2.Count == 2 && asked2[1].Credits == 18, $"다시 만들기 확인 18 ({string.Join(", ", asked2.Select(a => a.Credits))})");
         }
 
         // =====================================================================
@@ -689,14 +1087,22 @@ namespace MyLittleAngel.Creation.EditorTools
             return f;
         }
 
-        static DogCreationPipeline NewPipe(IMeshyClient client, Func<SpendPlan, Task<bool>> confirmSpend = null, ITailContactChecker checker = null) =>
-            new(client, new PipelineOptions { BaseDir = BaseDir, DownloadBackoffSec = 0.05f, ConfirmSpend = confirmSpend, TailChecker = checker });
+        /// <param name="confirm">12/22 확인 판단기 (실제 모드 TailCheckers.ConfirmPromptVersion 자리). null이면 확인 없이 tail-detach (예전 방식)</param>
+        /// <param name="straight">12/22 밤 곧은 꼬리 검사기 (실제 모드 TailCheckers.StraightPromptVersion = tc-v5 자리). null이면 재생성본도 tc-v1·확인 (12/22 저녁 방식)</param>
+        static DogCreationPipeline NewPipe(IMeshyClient client, Func<SpendPlan, Task<bool>> confirmSpend = null, ITailContactChecker checker = null,
+            ITailContactChecker confirm = null, ITailContactChecker straight = null) =>
+            new(client, new PipelineOptions
+            {
+                BaseDir = BaseDir, DownloadBackoffSec = 0.05f, ConfirmSpend = confirmSpend, TailChecker = checker, TailConfirmChecker = confirm,
+                TailStraightChecker = straight,
+            });
 
         /// <summary>앱 재시작 흉내: 가짜 서버는 상태 파일에서, job은 job.json에서 다시 읽음</summary>
-        static (FakeMeshyClient, DogCreationPipeline, DogCreationJob) Restart(DogCreationJob job, ITailContactChecker checker = null)
+        static (FakeMeshyClient, DogCreationPipeline, DogCreationJob) Restart(DogCreationJob job, ITailContactChecker checker = null,
+            ITailContactChecker confirm = null, ITailContactChecker straight = null)
         {
             var f = new FakeMeshyClient(StatePath);
-            return (f, NewPipe(f, checker: checker), DogCreationJob.Load(job.Dir));
+            return (f, NewPipe(f, checker: checker, confirm: confirm, straight: straight), DogCreationJob.Load(job.Dir));
         }
 
         static async Task<Exception> Catch(Func<Task> f)

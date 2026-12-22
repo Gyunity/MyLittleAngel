@@ -41,7 +41,12 @@ namespace MyLittleAngel.Creation.UI
         public const string ConfirmGuide = "앞·옆·뒤 모습이에요. 이 그림으로 3D 강아지를 만들어요.";
         public const string ConfirmOk = "괜찮아요";
         public const string ConfirmRemake = "다시 만들기";
-        public const string ConfirmExpired = "이 그림은 보관 기간이 지나서 3D로 만들 수 없어요. 다시 만들기를 눌러 새 그림을 만들어 주세요.";
+        /// <summary>12/22: 꼬리가 몸에 붙은 채라 3D로 넘어가지 않을 때 (파이프라인 문구와 같음)</summary>
+        public const string ConfirmTailBlocked = Pipeline.DogCreationPipeline.TailBlockedMessage;
+        /// <summary>12/22 밤: 재생성본 꼬리 확인(tc-v5)을 다시 해도 못 해서 막을 때 (파이프라인 문구와 같음)</summary>
+        public const string ConfirmTailUnchecked = Pipeline.DogCreationPipeline.TailUncheckedMessage;
+        public const string ConfirmChangePhotos = "사진 바꾸기";
+        public const string ConfirmExpired ="이 그림은 보관 기간이 지나서 3D로 만들 수 없어요. 다시 만들기를 눌러 새 그림을 만들어 주세요.";
 
         // 앱을 다시 켰을 때 (끝나지 않은 강아지)
         public const string ResumeTitle = "만들던 강아지가 있어요";

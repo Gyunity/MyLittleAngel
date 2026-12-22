@@ -30,7 +30,7 @@ namespace MyLittleAngel.Creation.EditorTools
         static string RealDir => Path.Combine(Root, "real");
         static string PhotoPath => Path.Combine(Root, "photo.png");
 
-        const string I2I = StageNames.ImageToImage, Gen = StageNames.MultiImageTo3D, Remesh = StageNames.Remesh, Fix = StageNames.TailFix;
+        const string I2I = StageNames.ImageToImage, Gen = StageNames.MultiImageTo3D, Remesh = StageNames.Remesh, Fix = StageNames.TailFix, Fix2 = StageNames.TailFix2;
         const float StageSec = 1.5f;
 
         [MenuItem("Tools/Dog Creation/재시작 이어하기 가짜 점검")]
@@ -69,7 +69,7 @@ namespace MyLittleAngel.Creation.EditorTools
             {
                 ("R1. 이미지 생성 폴링 중 종료 → 재시작 → 제안 → 이어서: 같은 작업 이어서 폴링, POST 그대로", KillDuringImage),
                 ("R2. POST를 보낸 직후 종료 (응답 저장 전) → 이어서: 목록에서 찾아 씀, 새 POST 0", KillAfterPostBeforeResponse),
-                ("R3. 꼬리 수정 폴링 중 종료 → 이어서: 수정 POST 1 그대로, 1차 판단 다시 안 함", KillDuringTailFix),
+                ("R3. 꼬리 v3i5 재생성 폴링 중 종료 → 이어서: 재생성 POST 1 그대로, 1차·확인 판단 다시 안 함, 재생성본은 tc-v5 1회", KillDuringTailFix),
                 ("R4. 확인 대기에서 종료 (85e1과 같은 상태) → 이어서: 호출 없이 바로 확인 화면", KillAtAwaitingConfirm),
                 ("R5. 확인 뒤 리메시 폴링 중 종료 → 이어서: 3D 재사용, 리메시 이어서 폴링, 완료", KillDuringRemesh),
                 ("R6. Preparing / Done / NotRiggable / dismissed → 제안 안 뜸 (Paused는 뜸)", NotOffered),
@@ -79,6 +79,9 @@ namespace MyLittleAngel.Creation.EditorTools
                 ("R10. 모드 없는 확인 대기 job (85e1 복제) + 실제 모드 → 제안 뜸, 만료면 다시 만들기만", Legacy85e1),
                 ("R11. 폴링 중 종료 → 작업 만료 → 이어서: 비용 확인이 먼저, 취소하면 POST 0", ExpiredResumeAsksSpend),
                 ("R12. 확인(41)만 받은 진행 중 이미지 만료 → 새 이미지 POST 전에 따로 물음, 취소하면 POST 0", ConfirmThenImageExpired),
+                // 12/22 저녁: 꼬리가 붙은 채로는 3D로 넘어가지 않음
+                ("R13. 꼬리 2번째 재생성(v3i5) 폴링 중 종료 → 이어서: 같은 작업, 꼬리 처리 POST 2 그대로, 앞 판단·tc-v5 기록 다시 안 함", KillDuringTailFix2),
+                ("R14. 재생성 2번 모두 tc-v5 실패 → '괜찮아요' 막힘, 재시작해도 막힘, 사진 바꾸기", TailBlockedConfirm),
             };
 
             var sb = new StringBuilder("[DogCreationResumeFakeCheck]\n");
@@ -116,6 +119,7 @@ namespace MyLittleAngel.Creation.EditorTools
             var job = await StartAndKill(f1, j => j.Stage(I2I).TaskId != null && j.Stage(I2I).Status is "PENDING" or "IN_PROGRESS");
             s.E(job != null && job.State == JobState.Running, $"종료 순간 job.json: Running, 이미지 작업 id 있음 ({job?.State}, {job?.Stage(I2I).TaskId})");
             var id = job?.Stage(I2I).TaskId;
+            Hold(s, f1, id, "이미지");
 
             var f2 = NewFlow();
             s.E(f2.Screen == CreationScreen.ResumeOffer && f2.ResumeCandidate?.DogId == job?.DogId, $"재시작: 제안 화면 ({f2.Screen}, {f2.ResumeCandidate?.DogId})");
@@ -171,20 +175,86 @@ namespace MyLittleAngel.Creation.EditorTools
 
         static async Task KillDuringTailFix(Scenario s)
         {
-            var f1 = NewFlow(tailPreset: 1); // 닿음 → 수정 후 떨어짐
+            var f1 = NewFlow(tailPreset: 1); // 닿음 → 확인 닿음 → v3i5 재생성 → tc-v5 통과 (12/22 밤)
             var job = await StartAndKill(f1, j => j.Stage(Fix).TaskId != null && j.Stage(Fix).Status is "PENDING" or "IN_PROGRESS");
-            s.E(job?.State == JobState.Running && job.TailFixAttempts == 1 && job.TailChecks.Count == 1,
-                $"종료 순간: 수정 작업 진행 중, 횟수 1, 판단 1 ({job?.State}, {job?.TailFixAttempts}, {job?.TailChecks.Count})");
+            s.E(job?.State == JobState.Running && job.TailFixAttempts == 1 && job.TailChecks.Count == 2 && job.TailFixRoute == TailFixRoutes.Regen,
+                $"종료 순간: 재생성 작업 진행 중, 횟수 1, 판단 2 (1차·확인), 경로 {TailFixRoutes.Regen} ({job?.State}, {job?.TailFixAttempts}, {job?.TailChecks.Count}, {job?.TailFixRoute})");
             var fixId = job?.Stage(Fix).TaskId;
+            Hold(s, f1, fixId, "재생성");
 
             var f2 = NewFlow(tailPreset: 1);
             s.E(f2.Screen == CreationScreen.ResumeOffer, $"제안 화면 ({f2.Screen})");
             await f2.ContinueSavedAsync();
             var st = Stats(f2);
-            s.E(f2.Job.State == JobState.AwaitingConfirm && f2.Job.TailFixUsed, $"수정본으로 확인 대기 ({f2.Job.State})");
-            s.E(f2.Job.Stage(Fix).TaskId == fixId && f2.Job.Stage(Fix).Mode == DogCreationPipeline.ModePoll, $"같은 수정 작업 이어서 폴링 ({f2.Job.Stage(Fix).Mode})");
-            s.E(st.TailFixPosts == 1 && st.PostsOf(I2I) == 2, $"수정 POST 1 그대로 ({st})");
-            s.E(f2.FakeChecker.Calls == 1 && f2.Job.TailChecks.Count == 2, $"재시작 뒤 판단 1회 (2차만) ({f2.FakeChecker.Calls})");
+            s.E(f2.Job.State == JobState.AwaitingConfirm && f2.Job.TailFixUsed, $"재생성본으로 확인 대기 ({f2.Job.State})");
+            s.E(f2.Job.Stage(Fix).TaskId == fixId && f2.Job.Stage(Fix).Mode == DogCreationPipeline.ModePoll, $"같은 재생성 작업 이어서 폴링 ({f2.Job.Stage(Fix).Mode})");
+            s.E(st.TailFixPosts == 1 && st.PostsOf(I2I) == 2, $"재생성 POST 1 그대로 ({st})");
+            // 12/22 밤: 재생성본 재판단은 tc-v5 한 번 (통과했으므로 2번째 재생성 없음)
+            s.E(f2.FakeChecker.Calls == 0 && f2.FakeChecker.ConfirmChecker.Calls == 0 && f2.FakeChecker.StraightChecker.Calls == 1
+                && f2.Job.TailChecks.Count == 3 && f2.Job.TailStraight(1, 2)?.Pass == true,
+                $"재시작 뒤 판단 1회 (재생성본 tc-v5만, 원래 이미지 1차·확인은 다시 안 함) " +
+                $"({f2.FakeChecker.Calls}, 확인 {f2.FakeChecker.ConfirmChecker.Calls}, tc-v5 {f2.FakeChecker.StraightChecker.Calls})");
+            s.E(!f2.TailBlocked && f2.Job.TailFix2Attempts == 0, $"2번째 재생성 없음, 막히지 않음 ({f2.Job.TailFix2Attempts})");
+        }
+
+        /// <summary>12/22 저녁: 재생성본이 붙어 있음 → 2번째 재생성 폴링 중 종료 → 이어서: 같은 작업, 앞 판단 다시 안 함.
+        /// 12/22 밤: 재생성은 둘 다 v3i5, 재생성본 판단은 tc-v5</summary>
+        static async Task KillDuringTailFix2(Scenario s)
+        {
+            const int preset = 3; // v3i5 재생성 tc-v5 실패 → 2번째 v3i5 재생성 → tc-v5 통과
+            var f1 = NewFlow(tailPreset: preset);
+            var job = await StartAndKill(f1, j => j.Stage(Fix2).TaskId != null && j.Stage(Fix2).Status is "PENDING" or "IN_PROGRESS");
+            s.E(job?.State == JobState.Running && job.TailFixAttempts == 1 && job.TailFix2Attempts == 1 && job.TailChecks.Count == 3
+                && job.TailStraight(1, 2)?.Pass == false,
+                $"종료 순간: 2번째 재생성 진행 중, 횟수 1+1, 판단 3 (원래 1차·확인, 1번째 재생성본 tc-v5 실패) " +
+                $"({job?.State}, {job?.TailFixAttempts}+{job?.TailFix2Attempts}, {job?.TailChecks.Count})");
+            var fix2Id = job?.Stage(Fix2).TaskId;
+            Hold(s, f1, fix2Id, "2번째 재생성");
+
+            var f2 = NewFlow(tailPreset: preset);
+            s.E(f2.Screen == CreationScreen.ResumeOffer, $"제안 화면 ({f2.Screen})");
+            await f2.ContinueSavedAsync();
+            var st = Stats(f2);
+            s.E(f2.Job.State == JobState.AwaitingConfirm && f2.Job.TailFix2Used && !f2.TailBlocked,
+                $"2번째 재생성본으로 확인 대기, 막히지 않음 ({f2.Job.State}, {f2.Job.TailFix2Used}, {f2.Job.TailBlocked})");
+            s.E(f2.Job.Stage(Fix2).TaskId == fix2Id && f2.Job.Stage(Fix2).Mode == DogCreationPipeline.ModePoll,
+                $"같은 2번째 재생성 작업 이어서 폴링 ({f2.Job.Stage(Fix2).Mode})");
+            s.E(st.TailFixPosts == 2 && st.PostsOf(I2I) == 3, $"꼬리 처리 POST 2 그대로 ({st})");
+            s.E(f2.FakeChecker.Calls == 0 && f2.FakeChecker.ConfirmChecker.Calls == 0 && f2.FakeChecker.StraightChecker.Calls == 1
+                && f2.Job.TailChecks.Count == 4 && f2.Job.TailStraight(1, 3)?.Pass == true,
+                $"재시작 뒤 판단 1회 (2번째 재생성본 tc-v5만, 1번째 tc-v5 기록 재사용) " +
+                $"({f2.FakeChecker.Calls}, 확인 {f2.FakeChecker.ConfirmChecker.Calls}, tc-v5 {f2.FakeChecker.StraightChecker.Calls}, 기록 {f2.Job.TailChecks.Count})");
+            s.E(f2.Job.PreviewFiles().All(p => Path.GetFileName(p).StartsWith(DogCreationPipeline.Fix2PreviewPrefix)), "확인 화면 그림은 fix2_");
+        }
+
+        /// <summary>12/22 저녁: 2번 처리 뒤에도 둘 다 닿음 → 확인 화면 '괜찮아요' 막힘, 사진 바꾸기·다시 만들기만</summary>
+        static async Task TailBlockedConfirm(Scenario s)
+        {
+            var f = NewFlow(tailPreset: 4); // v3i5 재생성 2번 모두 tc-v5 실패
+            if (!PrepareInputs(s, f)) return;
+            await f.StartAsync();
+            s.E(f.Screen == CreationScreen.Confirm && f.Job?.State == JobState.AwaitingConfirm && f.TailBlocked,
+                $"확인 화면, 막힘 ({f.Screen}, {f.Job?.State}, {f.Job?.TailBlocked})");
+            if (f.Job == null) return;
+            var saved = DogCreationJob.Load(f.Job.Dir);
+            s.E(saved.TailBlocked && !string.IsNullOrEmpty(saved.TailBlockedReason) && saved.TailFixTotalAttempts == 2,
+                $"job.json: tailBlocked, 이유, 꼬리 처리 2번 ({saved.TailBlocked}, {saved.TailBlockedReason}, {saved.TailFixTotalAttempts})");
+            var before = Stats(f);
+            await f.ConfirmAsync();
+            var st = Stats(f);
+            s.E(st.TotalPosts == before.TotalPosts && f.Job.State == JobState.AwaitingConfirm && !f.Job.Confirmed,
+                $"'괜찮아요' 눌러도 3D 요청 없음 ({st})");
+            s.E(f.Notice == CreationStrings.ConfirmTailBlocked, $"안내: {f.Notice}");
+
+            // 다시 열어도 막힌 그대로
+            var f2 = NewFlow(tailPreset: 4);
+            await f2.ContinueSavedAsync();
+            s.E(f2.TailBlocked && f2.Screen == CreationScreen.Confirm && Stats(f2).TotalPosts == before.TotalPosts,
+                $"재시작 → 이어서: 호출 없이 막힌 확인 화면 ({f2.Screen}, {Stats(f2)})");
+
+            f2.ChangePhotos();
+            s.E(f2.Screen == CreationScreen.Photos && f2.Job == null && Directory.Exists(saved.Dir),
+                $"사진 바꾸기 → 사진 화면, job 폴더는 남김 ({f2.Screen})");
         }
 
         static async Task KillAtAwaitingConfirm(Scenario s)
@@ -225,6 +295,7 @@ namespace MyLittleAngel.Creation.EditorTools
             s.E(job?.State == JobState.Running && job.Confirmed, $"종료 순간: Running, 확인됨 ({job?.State})");
             if (job == null) return;
             var remeshId = job.Stage(Remesh).TaskId;
+            Hold(s, f1, remeshId, "리메시");
 
             var f2 = NewFlow();
             s.E(f2.Screen == CreationScreen.ResumeOffer, $"제안 화면 ({f2.Screen})");
@@ -356,8 +427,8 @@ namespace MyLittleAngel.Creation.EditorTools
             var run = f2.ContinueSavedAsync();
             var asked = await WaitUntil(() => f2.Screen == CreationScreen.Spend, 10);
             s.E(asked, $"비용 확인 화면이 먼저 뜸 ({f2.Screen})");
-            s.E(f2.PendingSpend?.Credits == 12 && f2.PendingSpend.Stages.FirstOrDefault() == I2I,
-                $"이미지 6 + 꼬리 수정 최대 6 = 12 ({f2.PendingSpend?.Credits}, {string.Join(" → ", f2.PendingSpend?.Stages ?? new List<string>())})");
+            s.E(f2.PendingSpend?.Credits == 18 && f2.PendingSpend.Stages.FirstOrDefault() == I2I,
+                $"이미지 6 + 꼬리 처리 최대 2번 12 = 18 ({f2.PendingSpend?.Credits}, {string.Join(" → ", f2.PendingSpend?.Stages ?? new List<string>())})");
             s.E(Stats(f2).TotalPosts == before, $"확인 전 POST 없음 ({Stats(f2)})");
             f2.AnswerSpend(false);
             await run;
@@ -419,6 +490,18 @@ namespace MyLittleAngel.Creation.EditorTools
         }
 
         static FakeStats Stats(DogCreationFlow f) => new FakeMeshyClient(f.FakeStatePath).Stats;
+
+        /// <summary>종료 흉내 직후: 끊긴 작업이 지금부터 HoldMs 뒤에 끝나게 늘림.
+        /// 가짜 서버는 실제 시간으로 진행해서, 이어하기가 그 단계에 닿기 전에 끝나면 '이어서 폴링'이 아니라 '재사용'이 됨 (12/22 R5·R13이 그래서 갈림)</summary>
+        static void Hold(Scenario s, DogCreationFlow f, string taskId, string what)
+        {
+            if (taskId == null) return; // 종료 순간 확인 줄이 이미 실패로 남음
+            var held = new FakeMeshyClient(f.FakeStatePath).HoldTask(taskId, HoldMs);
+            s.E(held, $"끊긴 {what} 작업을 {HoldMs / 1000f:0}초 더 진행 중으로 둠 ({(held ? "됨" : "이미 끝나 있음")})");
+        }
+
+        /// <summary>이어하기가 끊긴 단계에 닿을 때까지 넉넉히 (R13은 앞 단계 재사용·그림 받기를 거쳐 약 2~3초)</summary>
+        const long HoldMs = 6000;
 
         /// <summary>호출 수 한 줄 (점검 전체, 1차 실행 포함). GET은 가짜 서버가 끝난 작업 조회 때만 파일에 저장해 실제보다 적을 수 있음</summary>
         static void Calls(Scenario s, DogCreationFlow f, int resumedChecks) =>

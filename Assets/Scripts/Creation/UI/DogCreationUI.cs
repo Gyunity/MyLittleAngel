@@ -233,6 +233,16 @@ namespace MyLittleAngel.Creation.UI
                 AddButton(Row(content, 140), CreationStrings.ConfirmRemake, () => _ = flow.RemakeAsync(), true, !flow.Busy);
                 return;
             }
+            if (flow.TailBlocked)
+            {
+                // 꼬리가 몸에 붙은 채: '괜찮아요'를 막고 다시 만들기·사진 바꾸기만
+                AddText(content, flow.TailBlockedText, 34, FontStyle.Normal, Warn);
+                var blocked = Row(content, 140);
+                AddButton(blocked, CreationStrings.ConfirmChangePhotos, flow.ChangePhotos, false, !flow.Busy);
+                AddButton(blocked, CreationStrings.ConfirmRemake, () => _ = flow.RemakeAsync(), true, !flow.Busy);
+                AddButton(blocked, CreationStrings.ConfirmOk, () => { }, false, false);
+                return;
+            }
             var buttons = Row(content, 140);
             AddButton(buttons, CreationStrings.ConfirmRemake, () => _ = flow.RemakeAsync(), false, !flow.Busy);
             AddButton(buttons, CreationStrings.ConfirmOk, () => _ = flow.ConfirmAsync(), true, !flow.Busy);
@@ -343,8 +353,9 @@ namespace MyLittleAngel.Creation.UI
             if (job != null)
             {
                 AddText(box, $"job {job.DogId} ({job.EffectiveMode}) {job.State} · 어깨 {job.ShoulderHeightCm?.ToString() ?? "-"}cm · 이미지 세트 {job.ImageSet} · " +
-                             $"꼬리 수정 {job.TailFixAttempts}/{MeshyDefaults.MaxAutoTailFix} · 3D 입력 {(job.TailFixUsed ? "수정본" : "원래 이미지")}", 24, FontStyle.Normal, Muted);
-                foreach (var c in job.TailChecks.AsEnumerable().Reverse().Take(4))
+                             $"꼬리 {job.TailFixRoute ?? "-"}{(job.TailFix2Prompt != null ? "+" + job.TailFix2Prompt : "")} {job.TailFixTotalAttempts}/{MeshyDefaults.TailFixRounds} · " +
+                             $"3D 입력 {(job.TailFix2Used ? "2번째 재생성본" : job.TailFixUsed ? "수정본" : "원래 이미지")}{(job.TailBlocked ? " · 막힘" : "")}", 24, FontStyle.Normal, Muted);
+                foreach (var c in job.TailChecks.AsEnumerable().Reverse().Take(6))
                     AddText(box, "  " + c, 24, FontStyle.Normal, Muted);
             }
         }

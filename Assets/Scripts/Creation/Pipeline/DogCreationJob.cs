@@ -41,15 +41,37 @@ namespace MyLittleAngel.Creation.Pipeline
         public const string RigCheck = "rig-check";
         public const string Rig = "rig";
 
-        /// <summary>6일차: 꼬리 자동 수정 (image-to-image, input_task_id = 리깅용 이미지 작업). 꼬리가 닿았을 때만, 이미지 세트당 최대 1회.
+        /// <summary>6일차: 꼬리 자동 처리 (image-to-image). 꼬리가 닿았을 때만, 이미지 세트당 최대 1회.
+        /// 12/22부터 경로가 둘: tail-detach (input_task_id = 리깅용 이미지 작업), v3h-regen (job 사진 + 프롬프트 v3h, input_task_id 없음).
         /// 선택 단계라 All에는 넣지 않음.</summary>
         public const string TailFix = "tail-fix";
+        /// <summary>12/22 저녁: 2번째 꼬리 처리 (job 사진 + MeshyDefaults.TailRegen2PromptVersion으로 재생성).
+        /// 1번째 처리 뒤 tc-v1과 확인 판단이 둘 다 닿음일 때만, 이미지 세트당 최대 1회</summary>
+        public const string TailFix2 = "tail-fix-2";
         /// <summary>진행 표시용 (Meshy 작업 아님): 비전 AI 꼬리 판단</summary>
         public const string TailCheck = "tail-check";
 
         public static readonly string[] All = { ImageToImage, MultiImageTo3D, Remesh, RigCheck, Rig };
         /// <summary>화면 표시 순서 (선택 단계 포함)</summary>
-        public static readonly string[] Display = { ImageToImage, TailFix, MultiImageTo3D, Remesh, RigCheck, Rig };
+        public static readonly string[] Display = { ImageToImage, TailFix, TailFix2, MultiImageTo3D, Remesh, RigCheck, Rig };
+
+        /// <summary>꼬리 처리 단계 (tail-fix, tail-fix-2)</summary>
+        public static bool IsTailFix(string stage) => stage == TailFix || stage == TailFix2;
+    }
+
+    /// <summary>12/22: job.json tailFixRoute 값 (이미지 세트마다 고른 꼬리 처리 경로)</summary>
+    public static class TailFixRoutes
+    {
+        /// <summary>tc-v1 안 닿음 또는 판단 실패 → 수정 없이 진행</summary>
+        public const string None = "none";
+        /// <summary>이전 이미지 고치기 (tc-v1 닿음 + 확인 판단 안 닿음, 또는 예전 방식)</summary>
+        public const string TailDetach = Meshy.MeshyDefaults.TailDetachVersion;
+        /// <summary>job 사진 + MeshyDefaults.TailRegenPromptVersion으로 이미지 재생성 (tc-v1 닿음 + 확인 판단 닿음).
+        /// 12/22 밤까지 v3h-regen, 그 뒤 v3i5-regen. 비교는 IsRegen으로 (예전 job의 v3h-regen도 재생성 경로)</summary>
+        public const string Regen = Meshy.MeshyDefaults.TailRegenVersion;
+
+        /// <summary>재생성 경로인지 (v3h-regen, v3i5-regen 등 "-regen"으로 끝나는 모든 값)</summary>
+        public static bool IsRegen(string route) => route != null && route.EndsWith("-regen", StringComparison.Ordinal);
     }
 
     /// <summary>꼬리 판단 1회 기록. 지우지 않고 이미지 세트 번호를 붙여 계속 쌓음.</summary>
@@ -57,8 +79,12 @@ namespace MyLittleAngel.Creation.Pipeline
     public class TailCheckRecord
     {
         [JsonProperty("imageSet")] public int ImageSet;
-        /// <summary>1: 원래 이미지, 2: 자동 수정본</summary>
+        /// <summary>1: 원래 이미지, 2: 1번째 꼬리 처리본(tail-detach 또는 재생성본), 3: 2번째 재생성본</summary>
         [JsonProperty("round")] public int Round;
+        /// <summary>12/22: null = 주 판단(tc-v1), "confirm" = 1차가 닿음일 때 같은 이미지로 한 번 더 본 확인 판단 (처음 tc-v3, 12/22 d51e 뒤 tc-v4. 버전은 checker에 남음).
+        /// "straight" = 12/22 밤부터 재생성본의 곧은 꼬리 검사 (tc-v5).
+        /// TailCheck(set, round)는 주 판단만, 확인 판단은 TailConfirm(set), 곧은 꼬리 검사는 TailStraight(set, round)</summary>
+        [JsonProperty("purpose", NullValueHandling = NullValueHandling.Ignore)] public string Purpose;
         /// <summary>판단한 이미지의 작업 id (image-to-image 또는 tail-fix)</summary>
         [JsonProperty("imageTaskId")] public string ImageTaskId;
         [JsonProperty("checker")] public string Checker;
@@ -68,8 +94,33 @@ namespace MyLittleAngel.Creation.Pipeline
         [JsonProperty("error")] public string Error;
         [JsonProperty("utc")] public string Utc;
 
+        // ---- 12/22 밤: 곧은 꼬리 검사(purpose=straight, tc-v5)만. touching = !pass ----
+        /// <summary>통과 (앞모습에 꼬리 안 보임 + 옆모습에서 안 닿음). null이면 판단 실패이거나 곧은 꼬리 검사가 아님</summary>
+        [JsonProperty("pass", NullValueHandling = NullValueHandling.Ignore)] public bool? Pass;
+        /// <summary>질문 1 답: 앞모습에 꼬리가 보임</summary>
+        [JsonProperty("frontTailVisible", NullValueHandling = NullValueHandling.Ignore)] public bool? FrontTailVisible;
+        /// <summary>질문 2 답: 옆모습에서 뿌리 밖 꼬리가 몸에 닿음</summary>
+        [JsonProperty("tailTouchingBody", NullValueHandling = NullValueHandling.Ignore)] public bool? TailTouchingBody;
+        /// <summary>질문 3 답 (12/22 밤 추가): 옆모습에서 꼬리 뿌리가 엉덩이 끝이 아니라 등 중간·허리에서 나옴. 질문 3 전 기록은 없음</summary>
+        [JsonProperty("tailBaseMisplaced", NullValueHandling = NullValueHandling.Ignore)] public bool? TailBaseMisplaced;
+        [JsonProperty("frontNote", NullValueHandling = NullValueHandling.Ignore)] public string FrontNote;
+        /// <summary>관찰: 꼬리 뿌리가 몸의 어디에서 나오는지 (질문 3)</summary>
+        [JsonProperty("baseNote", NullValueHandling = NullValueHandling.Ignore)] public string BaseNote;
+        [JsonProperty("sideNote", NullValueHandling = NullValueHandling.Ignore)] public string SideNote;
+
+        public const string PurposeConfirm = "confirm";
+        /// <summary>12/22 밤: 재생성본의 곧은 꼬리 검사 (tc-v5). TailStraight(set, round)로 읽음</summary>
+        public const string PurposeStraight = "straight";
+
+        [JsonIgnore] public bool IsStraight => Purpose == PurposeStraight;
+
         public override string ToString() =>
-            $"세트 {ImageSet} {Round}차 [{Checker}] " + (Touching == null ? $"판단 실패: {Error}" : $"{(Touching.Value ? "닿음" : "안 닿음")}: {Reason}");
+            $"세트 {ImageSet} {Round}차{(Purpose == PurposeConfirm ? " 확인" : IsStraight ? " 곧은꼬리" : "")} [{Checker}] " +
+            (Touching == null ? $"판단 실패: {Error}"
+                : IsStraight ? $"{(Pass == true ? "통과" : "실패")} (앞 꼬리 {Yn(FrontTailVisible, "보임", "안 보임")}, 옆 {Yn(TailTouchingBody, "닿음", "안 닿음")}, 뿌리 {Yn(TailBaseMisplaced, "등 중간", "엉덩이 끝")}): {Reason}"
+                : $"{(Touching.Value ? "닿음" : "안 닿음")}: {Reason}");
+
+        static string Yn(bool? v, string yes, string no) => v == null ? "?" : v.Value ? yes : no;
     }
 
     public static class StageStatus
@@ -151,6 +202,29 @@ namespace MyLittleAngel.Creation.Pipeline
         [JsonProperty("tailFixAttempts")] public int TailFixAttempts;
         /// <summary>자동 수정본으로 진행 (미리보기·3D 입력이 tail-fix 작업)</summary>
         [JsonProperty("tailFixUsed")] public bool TailFixUsed;
+        /// <summary>지금 이미지 세트의 자동 수정에 쓴 수정 프롬프트 버전 (12/22 추가, tail-detach).
+        /// 값이 없는데 수정 작업이 있는 예전 job은 tail-fur-fix로 만든 것. 이어하기는 이미 있는 작업 id를 그대로 씀</summary>
+        [JsonProperty("tailFixPrompt", NullValueHandling = NullValueHandling.Ignore)] public string TailFixPrompt;
+        /// <summary>12/22: 지금 이미지 세트에서 고른 꼬리 처리 경로 (TailFixRoutes: none / tail-detach / v3h-regen, 예전 job은 tail-fur-fix).
+        /// 판단으로 정한 경로이고, 실제로 그 결과로 진행했는지는 tailFixUsed (실패·사진 없음이면 원래 이미지로). 새 이미지 세트가 되면 비움</summary>
+        [JsonProperty("tailFixRoute", NullValueHandling = NullValueHandling.Ignore)] public string TailFixRoute;
+        /// <summary>12/22 저녁: 지금 이미지 세트에서 보낸 2번째 꼬리 재생성(tail-fix-2) POST 수. 최대 MeshyDefaults.MaxAutoTailFix. 새 세트면 0</summary>
+        [JsonProperty("tailFix2Attempts")] public int TailFix2Attempts;
+        /// <summary>2번째 재생성본으로 진행 (미리보기·3D 입력이 tail-fix-2 작업)</summary>
+        [JsonProperty("tailFix2Used")] public bool TailFix2Used;
+        /// <summary>2번째 재생성에 쓴 이름 (예: v3h2-regen)</summary>
+        [JsonProperty("tailFix2Prompt", NullValueHandling = NullValueHandling.Ignore)] public string TailFix2Prompt;
+        /// <summary>꼬리가 몸에 붙은 채라 3D로 넘어가지 않음: 2번째 재생성 뒤에도(또는 2번째를 못 만들어서) tc-v1·확인 판단이 둘 다 닿음.
+        /// 확인 화면에서 '괜찮아요'를 막고 다시 만들기·사진 바꾸기만. 새 이미지 세트가 되면 false</summary>
+        [JsonProperty("tailBlocked")] public bool TailBlocked;
+        /// <summary>막힌 이유 (화면·로그용)</summary>
+        [JsonProperty("tailBlockedReason", NullValueHandling = NullValueHandling.Ignore)] public string TailBlockedReason;
+        /// <summary>12/22 밤: 꼬리가 붙어서가 아니라 재생성본 꼬리 확인(tc-v5)을 다시 해도 못 해서 막음. 안내 문구가 다름
+        /// (DogCreationPipeline.BlockedMessageOf). 새 이미지 세트가 되면 false</summary>
+        [JsonProperty("tailBlockedUnchecked", DefaultValueHandling = DefaultValueHandling.Ignore)] public bool TailBlockedUnchecked;
+
+        /// <summary>이 세트에서 보낸 꼬리 처리(Meshy) 횟수 합계</summary>
+        [JsonIgnore] public int TailFixTotalAttempts => TailFixAttempts + TailFix2Attempts;
         [JsonProperty("tailChecks")] public List<TailCheckRecord> TailChecks = new();
         /// <summary>보호자가 입력한 어깨 높이(cm). height_meters로 바꾸는 계수 k는 아직 정하지 않아 저장만 함</summary>
         [JsonProperty("shoulderHeightCm")] public float? ShoulderHeightCm;
@@ -176,15 +250,31 @@ namespace MyLittleAngel.Creation.Pipeline
         /// 네트워크 없이 job.json만 봄. 값이 없으면 만료 아님으로 봄 (파이프라인이 GET으로 다시 확인)</summary>
         public bool PreviewExpired(DateTimeOffset now)
         {
-            var stages = TailFixUsed ? new[] { StageNames.ImageToImage, StageNames.TailFix } : new[] { StageNames.ImageToImage };
+            var stages = new List<string> { StageNames.ImageToImage };
+            if (TailFixUsed) stages.Add(StageNames.TailFix);
+            if (TailFix2Used) stages.Add(StageNames.TailFix2);
             return stages.Any(s => Meshy.MeshyTask.ToTime(Stage(s).ExpiresAt) is { } t && t <= now);
         }
 
+        /// <summary>주 판단(tc-v1) 기록. 확인 판단은 빼고 봄</summary>
         public TailCheckRecord TailCheck(int imageSet, int round) =>
-            TailChecks.LastOrDefault(c => c.ImageSet == imageSet && c.Round == round);
+            TailChecks.LastOrDefault(c => c.ImageSet == imageSet && c.Round == round && c.Purpose == null);
+
+        /// <summary>같은 이미지로 본 확인 판단 기록 (round 1: 원래 이미지, 2: 1번째 처리본, 3: 2번째 재생성본)</summary>
+        public TailCheckRecord TailConfirm(int imageSet, int round = 1) =>
+            TailChecks.LastOrDefault(c => c.ImageSet == imageSet && c.Round == round && c.Purpose == TailCheckRecord.PurposeConfirm);
+
+        /// <summary>12/22 밤: 재생성본의 곧은 꼬리 검사(tc-v5) 기록 (round 2: 1번째 재생성본, 3: 2번째 재생성본)</summary>
+        public TailCheckRecord TailStraight(int imageSet, int round) =>
+            TailChecks.LastOrDefault(c => c.ImageSet == imageSet && c.Round == round && c.Purpose == TailCheckRecord.PurposeStraight);
+
+        /// <summary>그 이미지에 곧은 꼬리 검사를 한 횟수 (오류면 한 번 다시 하므로 최대 2)</summary>
+        public int TailStraightCount(int imageSet, int round) =>
+            TailChecks.Count(c => c.ImageSet == imageSet && c.Round == round && c.Purpose == TailCheckRecord.PurposeStraight);
 
         /// <summary>3D 생성 입력이 되는 이미지 단계</summary>
-        [JsonIgnore] public string BuildImageStage => TailFixUsed ? StageNames.TailFix : StageNames.ImageToImage;
+        [JsonIgnore] public string BuildImageStage =>
+            TailFix2Used ? StageNames.TailFix2 : TailFixUsed ? StageNames.TailFix : StageNames.ImageToImage;
 
         /// <summary>job 폴더 (저장하지 않음, 읽을 때 채움)</summary>
         [JsonIgnore] public string Dir { get; private set; }
