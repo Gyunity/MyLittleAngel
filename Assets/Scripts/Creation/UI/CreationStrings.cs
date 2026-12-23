@@ -41,7 +41,7 @@ namespace MyLittleAngel.Creation.UI
         public const string ConfirmGuide = "앞·옆·뒤 모습이에요. 이 그림으로 3D 강아지를 만들어요.";
         public const string ConfirmOk = "괜찮아요";
         public const string ConfirmRemake = "다시 만들기";
-        /// <summary>12/22: 꼬리가 몸에 붙은 채라 3D로 넘어가지 않을 때 (파이프라인 문구와 같음)</summary>
+        /// <summary>12/22: 꼬리 문제(몸에 붙음, 뿌리 위치 실패)로 3D로 넘어가지 않을 때 (파이프라인 문구와 같음)</summary>
         public const string ConfirmTailBlocked = Pipeline.DogCreationPipeline.TailBlockedMessage;
         /// <summary>12/22 밤: 재생성본 꼬리 확인(tc-v5)을 다시 해도 못 해서 막을 때 (파이프라인 문구와 같음)</summary>
         public const string ConfirmTailUnchecked = Pipeline.DogCreationPipeline.TailUncheckedMessage;

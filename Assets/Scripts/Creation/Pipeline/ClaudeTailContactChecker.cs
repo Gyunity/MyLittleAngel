@@ -2,7 +2,8 @@
 // 키: 에디터는 프로젝트 루트 .env, 기기 개발 빌드는 persistentDataPath/anthropic.local.json (adb push). APK 안에는 절대 두지 않음.
 // 6일차: Claude Haiku 5.5로 꼬리 붙음 판단. 정면·옆·뒤 이미지를 한 요청에 보내고 JSON {touching, reason}으로 받음.
 // 유료 호출: 이 클래스를 만들기만 해서는 호출하지 않음. CheckAsync를 부를 때만 1회 요청 (자동 재시도 없음).
-// 모델·가격 출처 (12/16 확인): https://platform.claude.com/docs/en/models/haiku-5-5/overview
+// 12/23: 모델을 고를 수 있음 (Haiku 5.5 기본, Sonnet 5.5는 시험 창의 tc-v5·tc-v5s에서만). 파이프라인은 모델을 넘기지 않으므로 항상 DefaultModel.
+// 모델·가격 출처 (12/16 확인): https://platform.claude.com/docs/en/models/haiku-5-5/overview , (12/23 확인) .../models/sonnet-5-5/overview
 // 요청 형식 출처: https://platform.claude.com/docs/en/build-with-claude/structured-outputs , .../build-with-claude/vision
 using System;
 using System.Collections.Generic;
@@ -43,22 +44,37 @@ namespace MyLittleAngel.Creation.Pipeline
 
     public sealed class ClaudeTailContactChecker : ITailContactChecker
     {
-        // ---------- 모델·가격 (공식 문서 값, 12/16) ----------
-        public const string Model = "claude-haiku-5-5";
+        // ---------- 모델·가격 (공식 문서 값, Haiku 12/16, Sonnet 12/23) ----------
+        public const string ModelHaiku = "claude-haiku-5-5", ModelSonnet = "claude-sonnet-5-5";
+        /// <summary>파이프라인(실제 모드)과 모델을 안 고른 호출이 쓰는 모델. Sonnet 시험 결과를 보고 정하기 전까지 Haiku</summary>
+        public const string DefaultModel = ModelHaiku;
+        public static readonly string[] Models = { ModelHaiku, ModelSonnet };
         public const string ApiUrl = "https://api.anthropic.com/v1/messages";
         public const string ApiVersion = "2026-10-21";
         public const string KeyName = "ANTHROPIC_API_KEY";
-        /// <summary>$ / 1M 토큰. 프롬프트 10만 토큰 이하 구간 (판단 1회는 수천 토큰)</summary>
-        public const double InputUsdPerMTok = 0.10, OutputUsdPerMTok = 0.50;
-        /// <summary>Haiku 5.5 기본값도 medium이지만 명시 (기본값이 바뀌어도 결과가 흔들리지 않게)</summary>
+        /// <summary>$ / 1M 토큰. Haiku는 프롬프트 10만 토큰 이하 구간 (판단 1회는 수천 토큰)</summary>
+        public static (double Input, double Output) UsdPerMTok(string model) => model switch
+        {
+            ModelHaiku => (0.10, 0.50),
+            ModelSonnet => (2.00, 10.00),
+            _ => throw new ArgumentException($"모르는 모델: {model}"),
+        };
+        /// <summary>화면용 짧은 이름</summary>
+        public static string ModelLabel(string model) => model switch
+        {
+            ModelHaiku => "Haiku 5.5",
+            ModelSonnet => "Sonnet 5.5",
+            _ => model,
+        };
+        /// <summary>두 모델 모두 medium으로 명시 (문서 기본값은 Haiku 5.5 medium, Sonnet 5.5 high). 모델만 바꿔 비교하려는 것</summary>
         public const string Effort = "medium";
-        /// <summary>생각(adaptive thinking) + JSON 답이 들어갈 여유</summary>
-        public const int MaxTokens = 4096;
+        /// <summary>생각(adaptive thinking) + JSON 답이 들어갈 여유. Sonnet은 생각이 길어져 잘리지 않게 더 크게 (과금은 실제로 쓴 토큰만)</summary>
+        public static int MaxTokensOf(string model) => model == ModelSonnet ? 8192 : 4096;
         public const int TimeoutSec = 120;
 
         // ---------- 판단 프롬프트 (원문은 Docs/day6-plan.md에도 있음. 바꾸면 새 버전으로 추가하고 문서도 같이. 예전 버전은 지우지 않음) ----------
-        public const string PromptV1 = "tc-v1", PromptV2 = "tc-v2", PromptV3 = "tc-v3", PromptV4 = "tc-v4", PromptV5 = "tc-v5";
-        public static readonly string[] PromptVersions = { PromptV1, PromptV2, PromptV3, PromptV4, PromptV5 };
+        public const string PromptV1 = "tc-v1", PromptV2 = "tc-v2", PromptV3 = "tc-v3", PromptV4 = "tc-v4", PromptV5 = "tc-v5", PromptV5s = "tc-v5s";
+        public static readonly string[] PromptVersions = { PromptV1, PromptV2, PromptV3, PromptV4, PromptV5, PromptV5s };
         /// <summary>12/16 확정: tc-v1 (1·2차 시험 모두 놓침 0, 헛경보 4. tc-v2는 채택 기준 미통과). 실제 모드가 이 값을 씀.
         /// tc-v3(12/22)는 14세트 재시험 뒤 채택 여부를 정함 (Docs/day6-plan.md)</summary>
         public const string DefaultPromptVersion = PromptV1;
@@ -201,10 +217,58 @@ Look at the front view and the side view first, then fill the fields in this ord
 7. pass: following the rule above.
 8. reason: one short sentence in Korean naming the view and the part of the tail your answer is based on.";
 
+        // tc-v5s (12/23, 시험 창 전용. 파이프라인은 TailCheckers.StraightPromptVersion = tc-v5 그대로): tc-v5에서 질문 3과 tail_base_note만 바꿈.
+        //   뿌리 = 꼬리 윗선이 등선에서 갈라져 올라가기 시작하는 지점 (아랫선이 몸에 닿는 지점이 아님). 엉덩이 맨 끝보다 앞(등 쪽)이면 실패.
+        //   이유: b907/fix는 두꺼운 꼬리의 아랫선이 엉덩이 끝 근처라 Haiku·Sonnet 모두 "엉덩이 끝"으로 봄.
+        //   결과 (12/23, Sonnet 5.5): b907/fix를 질문 3으로 6번 모두 놓침 → 뿌리 위치는 코드로 잼 (TailBaseSilhouette). 이 버전은 시험 창에만 남겨 둠
+        //   꼬리가 등과 같은 높이라 윗선이 올라가지 않는 경우(통과 세트 일부)는 갈라지는 지점이 없으므로 엉덩이 끝을 지나는 지점으로 정해 둠
+        public const string QuestionPromptV5s =
+@"The images above show the same dog from three angles: front, side and back. The order of the images may vary.
+
+Find the views first:
+- The front view is the image in which the dog's face looks toward the camera, with both eyes visible.
+- The side view is the image that shows the dog in profile. It is the widest image. If an image is labeled ""side view"", that is the side view.
+- The remaining image is the back view.
+
+The tail was meant to extend straight backward from its base, level with the back.
+
+Question 1 (front view): is the tail, or any fur of the tail, visible in the front view?
+- Because the tail points straight backward, it should be hidden behind the body in the front view. A hidden tail is correct.
+- front_tail_visible = true if the tail or its fur is visible beside the body, between the legs, or above the head in the front view.
+- A small tip showing just above the outline of the back, directly behind the body, does not count as visible.
+
+Question 2 (side view): beyond its base section, does the tail or its fur droop down or rise up so that it joins the hips, back or hind legs?
+- The base section is the first third of the tail's length, measured from where the tail grows out of the body. The base section is attached to the body, and when a straight tail is lifted slightly, a narrow wedge-shaped gap above or below the base is normal. Never count anything in the base section as touching, whether the gap there is narrow or missing.
+- Beyond the base section, look at the underside of the tail and its hanging fur.
+- tail_touching_body = true if, beyond the base section, the fur on the underside of the tail runs into the fur of the hips, back or hind legs so that they look like one connected mass, with no background between them.
+- tail_touching_body = false if background can be seen between the tail beyond the base section and the body, even where that gap is narrow.
+
+Question 3 (side view): does the tail start at the very end of the hips?
+- For this question, the tail base is the point where the TOP edge of the tail separates from the line of the back and starts to rise. It is not the point where the bottom edge of the tail meets the body.
+- Find that point by following the line of the back from the shoulders toward the rear until the top edge of the tail starts to rise from it. If the top edge of the tail stays level with the back and never rises, use the point where the tail passes the rear end of the hips.
+- The rear end of the hips is the end of the rounded outline of the hips, above the hind legs.
+- tail_base_misplaced = true if the tail base is in front of the rear end of the hips, that is, on the back.
+- tail_base_misplaced = false if the tail base is at the rear end of the hips.
+
+Back view: a round tuft of fur seen above the hips in the back view is the tail pointing straight back toward the camera. This is normal. Do not use the back view to answer any question.
+
+pass = true only if front_tail_visible is false, tail_touching_body is false and tail_base_misplaced is false. If any of the three is true, pass = false.
+
+Look at the front view and the side view first, then fill the fields in this order:
+1. front_tail_visible_note: one short sentence in Korean saying whether the tail appears in the front view and, if so, where.
+2. tail_base_note: one or two short sentences in Korean. First say where on the body the top edge of the tail separates from the line of the back in the side view, then say how far that point is from the rear end of the hips.
+3. side_tail_note: one or two short sentences in Korean. First say from where to where along the tail, beyond the base section, background can be seen below the tail (or that none can be seen), then say which way the tail points in the side view.
+4. front_tail_visible: your answer to question 1.
+5. tail_touching_body: your answer to question 2.
+6. tail_base_misplaced: your answer to question 3.
+7. pass: following the rule above.
+8. reason: one short sentence in Korean naming the view and the part of the tail your answer is based on.";
+
         /// <summary>시험 창 설명 한 줄</summary>
         public static string Describe(string version) => version switch
         {
             PromptV5 => "tc-v5 (곧은 꼬리 재생성본 전용): 앞모습(얼굴)에 꼬리가 보이면 실패, 옆모습(가장 넓은 이미지)에서 뿌리 구간(꼬리 길이 1/3) 밖 꼬리 아래 털이 몸 털과 한 덩어리면 실패 (좁아도 배경이 보이면 통과). 옆모습에서 꼬리 뿌리가 엉덩이 끝이 아니라 등 중간·허리에서 나오면 실패. 뒷모습 털 뭉치는 정상. 관찰 3칸 먼저, 셋 중 하나라도 실패면 실패",
+            PromptV5s => "tc-v5s (시험용, 파이프라인은 안 씀): tc-v5에서 질문 3만 바꿈. 꼬리 뿌리 = 옆모습에서 꼬리 윗선이 등선에서 갈라져 올라가기 시작하는 지점 (아랫선이 몸에 닿는 지점 아님). 그 지점이 엉덩이 맨 끝보다 앞(등 쪽)이면 실패. 관찰 칸에 그 지점을 먼저 적게 함",
             PromptV4 => "tc-v4: tc-v3에서 '떠 있는 말린 꼬리는 안 닿음'과 예문을 빼고, 고리 안 배경은 틈 아님·꼬리 끝/늘어진 털이 얹히면 닿음·실 같은 틈도 닿음. 관찰(tail_tip, below_tip)을 먼저 적게 함",
             PromptV1 => "tc-v1 (기본값): 어느 이미지든 꼬리와 몸 사이에 배경이 안 보이면 닿음. 뒤 이미지 겹침을 닿음으로 세는 헛경보가 있음",
             PromptV2 => "tc-v2 (채택 안 함): 옆 이미지로만 판단, 정면·뒤 겹침은 닿음 아님, 틈이 확실하지 않으면 닿음",
@@ -213,13 +277,13 @@ Look at the front view and the side view first, then fill the fields in this ord
         };
 
         /// <summary>이 버전이 가로가 제일 넓은 이미지에 side view 이름표를 붙이는지</summary>
-        public static bool UsesSideLabel(string version) => version == PromptV2 || version == PromptV3 || version == PromptV4 || version == PromptV5;
+        public static bool UsesSideLabel(string version) => version == PromptV2 || version == PromptV3 || version == PromptV4 || IsStraightCheck(version);
 
         /// <summary>판단 전에 관찰 칸을 먼저 채우게 하는 버전 (tc-v4 스키마)</summary>
         public static bool UsesObservation(string version) => version == PromptV4;
 
         /// <summary>곧은 꼬리 검사 (답이 닿음이 아니라 통과/실패, 두 질문·관찰 2칸). 정답표도 "통과/실패"</summary>
-        public static bool IsStraightCheck(string version) => version == PromptV5;
+        public static bool IsStraightCheck(string version) => version == PromptV5 || version == PromptV5s;
 
         static (string System, string Question) PromptsOf(string version) => version switch
         {
@@ -227,14 +291,13 @@ Look at the front view and the side view first, then fill the fields in this ord
             PromptV3 => (SystemPromptV3, QuestionPromptV3),
             PromptV4 => (SystemPromptV4, QuestionPromptV4),
             PromptV5 => (SystemPromptV5, QuestionPromptV5),
+            PromptV5s => (SystemPromptV5, QuestionPromptV5s),
             _ => (SystemPrompt, QuestionPrompt),
         };
 
         static JObject SchemaOf(string version) =>
             IsStraightCheck(version) ? OutputSchemaV5 : UsesObservation(version) ? OutputSchemaV4 : OutputSchema;
 
-        /// <summary>옆 이미지 이름표: 가로가 제일 넓은 이미지의 폭이 두 번째보다 이 배율 이상일 때만 붙임</summary>
-        public const float SideWidthRatio = 1.25f;
 
         static readonly JObject OutputSchema = JObject.Parse(@"{
   ""type"": ""object"",
@@ -277,12 +340,16 @@ Look at the front view and the side view first, then fill the fields in this ord
 }");
 
         public readonly string PromptVersion;
+        public readonly string Model;
 
-        public ClaudeTailContactChecker(string promptVersion = DefaultPromptVersion)
+        public ClaudeTailContactChecker(string promptVersion = DefaultPromptVersion, string model = DefaultModel)
         {
             if (Array.IndexOf(PromptVersions, promptVersion) < 0)
                 throw new ArgumentException($"모르는 프롬프트 버전: {promptVersion}");
+            if (Array.IndexOf(Models, model) < 0)
+                throw new ArgumentException($"모르는 모델: {model}");
             PromptVersion = promptVersion;
+            Model = model;
         }
 
         /// <summary>job 기록용 (예: claude-haiku-5-5/tc-v2)</summary>
@@ -410,7 +477,7 @@ Look at the front view and the side view first, then fill the fields in this ord
             if (status < 200 || status >= 300)
                 throw new TailCheckException(DescribeHttpError(status, text), status);
 
-            var outcome = ParseResponse(text, IsStraightCheck(PromptVersion));
+            var outcome = ParseResponse(text, Model, IsStraightCheck(PromptVersion));
             outcome.Seconds = sw.Elapsed.TotalSeconds;
             if (Verbose)
                 Debug.Log($"[TailCheck] → {outcome.Result} (입력 {outcome.InputTokens}, 출력 {outcome.OutputTokens}토큰, ${outcome.CostUsd:0.00000}, {outcome.Seconds:0.0}s)");
@@ -449,11 +516,11 @@ Look at the front view and the side view first, then fill the fields in this ord
             }
             content.Add(new JObject { ["type"] = "text", ["text"] = questionPrompt });
 
-            // temperature·top_p·top_k는 보내지 않음 (Haiku 5.5 문서: Omit). thinking은 기본 adaptive
+            // temperature·top_p·top_k는 보내지 않음 (Haiku 5.5 문서: Omit, Sonnet 5.5는 400). thinking은 기본 adaptive
             return new JObject
             {
                 ["model"] = Model,
-                ["max_tokens"] = MaxTokens,
+                ["max_tokens"] = MaxTokensOf(Model),
                 ["system"] = systemPrompt,
                 ["messages"] = new JArray { new JObject { ["role"] = "user", ["content"] = content } },
                 ["output_config"] = new JObject
@@ -464,32 +531,11 @@ Look at the front view and the side view first, then fill the fields in this ord
             };
         }
 
-        /// <summary>가로가 제일 넓은 이미지를 옆 이미지로. 크기를 못 읽거나, 두 장 미만이거나,
-        /// 제일 넓은 폭이 두 번째의 SideWidthRatio배 미만이면(크기가 같거나 구분이 안 됨) -1. why에 이유</summary>
-        public static int FindSideView(IReadOnlyList<string> imagePaths, out string why)
-        {
-            if (imagePaths == null || imagePaths.Count < 2) { why = "이미지가 2장 미만"; return -1; }
-            var widths = new List<int>();
-            foreach (var p in imagePaths)
-            {
-                if (!TryReadSize(p, out var w, out var h)) { why = $"크기를 못 읽음 ({Path.GetFileName(p)})"; return -1; }
-                widths.Add(w);
-            }
-            var sizes = string.Join(", ", imagePaths.Select((p, i) => $"{Path.GetFileName(p)} 폭 {widths[i]}"));
-            int best = 0;
-            for (int i = 1; i < widths.Count; i++) if (widths[i] > widths[best]) best = i;
-            int second = widths.Where((_, i) => i != best).Max();
-            if (widths[best] < second * SideWidthRatio)
-            {
-                why = $"제일 넓은 폭이 두 번째의 {SideWidthRatio}배 미만 ({sizes})";
-                return -1;
-            }
-            why = sizes;
-            return best;
-        }
+        /// <summary>가로가 제일 넓은 이미지를 옆 이미지로 (못 찾으면 -1). 규칙은 TailSideView.Find (뿌리 위치 측정과 같이 씀)</summary>
+        public static int FindSideView(IReadOnlyList<string> imagePaths, out string why) => TailSideView.Find(imagePaths, out why);
 
         /// <param name="straight">tc-v5 답 (pass·두 질문·관찰 칸). 아니면 touching</param>
-        static TailCheckOutcome ParseResponse(string text, bool straight = false)
+        static TailCheckOutcome ParseResponse(string text, string model, bool straight = false)
         {
             JObject o;
             try { o = JObject.Parse(text); }
@@ -501,7 +547,7 @@ Look at the front view and the side view first, then fill the fields in this ord
                 InputTokens = (long?)o["usage"]?["input_tokens"] ?? 0,
                 OutputTokens = (long?)o["usage"]?["output_tokens"] ?? 0,
             };
-            outcome.CostUsd = Cost(outcome.InputTokens, outcome.OutputTokens);
+            outcome.CostUsd = Cost(model, outcome.InputTokens, outcome.OutputTokens);
 
             // 답 텍스트 (thinking 블록은 건너뜀)
             var sb = new StringBuilder();
@@ -512,7 +558,7 @@ Look at the front view and the side view first, then fill the fields in this ord
             if (outcome.StopReason == "refusal")
                 throw new TailCheckException($"모델이 답을 거절함 (refusal, {(string)o["stop_details"]?["category"] ?? "분류 없음"})");
             if (outcome.StopReason == "max_tokens")
-                throw new TailCheckException($"답이 max_tokens({MaxTokens})에서 잘림");
+                throw new TailCheckException($"답이 max_tokens({MaxTokensOf(model)})에서 잘림");
 
             JObject answer;
             try { answer = JObject.Parse(outcome.RawText); }
@@ -582,17 +628,20 @@ Look at the front view and the side view first, then fill the fields in this ord
 
         // ---------- 비용 ----------
 
-        public static double Cost(long inputTokens, long outputTokens)
-            => inputTokens * InputUsdPerMTok / 1_000_000 + outputTokens * OutputUsdPerMTok / 1_000_000;
+        public static double Cost(string model, long inputTokens, long outputTokens)
+        {
+            var (input, output) = UsdPerMTok(model);
+            return inputTokens * input / 1_000_000 + outputTokens * output / 1_000_000;
+        }
 
         /// <summary>호출 전 예상 비용용 토큰 추정 (실제 값은 응답 usage).
-        /// 이미지: ⌈w/28⌉ × ⌈h/28⌉ (vision 문서). Haiku 5.5는 긴 변 2,576px까지 줄이지 않고 1장 최대 4,784토큰.
+        /// 이미지: ⌈w/28⌉ × ⌈h/28⌉ (vision 문서). Haiku 5.5·Sonnet 5.5는 긴 변 2,576px까지 줄이지 않고 1장 최대 4,784토큰.
         /// 텍스트: 프롬프트 + 구조화 출력이 붙이는 시스템 프롬프트 ≈ 800. 출력: 생각 + JSON ≈ 800 (12/16 1차 시험 평균 516)</summary>
         public const int EstTextTokens = 800, EstOutputTokens = 800;
         /// <summary>tc-v4는 관찰 두 칸과 긴 프롬프트만큼 더 잡음</summary>
         public const int EstOutputTokensV4 = 1000, EstTextTokensV4 = 1100;
 
-        /// <summary>tc-v5는 질문 둘·관찰 두 칸 (실측 전 추정)</summary>
+        /// <summary>tc-v5 추정. Haiku 실측(질문 3 추가 뒤 36회) 출력 평균 896, 최대 1,394. Sonnet은 실측 전이라 같은 값을 씀 (생각이 길면 더 나올 수 있음)</summary>
         public const int EstOutputTokensV5 = 1300, EstTextTokensV5 = 1650;
 
         public static int EstOutputTokensOf(string version) =>
@@ -603,7 +652,7 @@ Look at the front view and the side view first, then fill the fields in this ord
 
         public static long EstimateImageTokens(string path)
         {
-            if (!TryReadSize(path, out var w, out var h)) return UnknownImageTokens;
+            if (!TailSideView.TryReadSize(path, out var w, out var h)) return UnknownImageTokens;
             var longSide = Math.Max(w, h);
             if (longSide > MaxLongSide)
             {
@@ -615,58 +664,13 @@ Look at the front view and the side view first, then fill the fields in this ord
             return Math.Min(t, MaxImageTokens);
         }
 
-        public static double EstimateCost(IReadOnlyList<string> imagePaths, out long inputTokens, out long outputTokens, string version = null)
+        public static double EstimateCost(IReadOnlyList<string> imagePaths, out long inputTokens, out long outputTokens, string version = null, string model = DefaultModel)
         {
             inputTokens = EstTextTokensOf(version);
             foreach (var p in imagePaths) inputTokens += EstimateImageTokens(p);
             outputTokens = EstOutputTokensOf(version);
-            return Cost(inputTokens, outputTokens);
+            return Cost(model, inputTokens, outputTokens);
         }
-
-        /// <summary>PNG·JPEG 헤더에서 크기만 읽음 (텍스처를 만들지 않음)</summary>
-        public static bool TryReadSize(string path, out int w, out int h)
-        {
-            w = h = 0;
-            try
-            {
-                using var f = File.OpenRead(path);
-                var head = new byte[24];
-                if (f.Read(head, 0, 24) < 24) return false;
-                if (head[0] == 0x89 && head[1] == 'P' && head[2] == 'N' && head[3] == 'G')
-                {
-                    w = BigEndian(head, 16);
-                    h = BigEndian(head, 20);
-                    return w > 0 && h > 0;
-                }
-                if (head[0] == 0xFF && head[1] == 0xD8)
-                {
-                    f.Position = 2;
-                    var b = new byte[7];
-                    while (f.Position < f.Length)
-                    {
-                        if (f.ReadByte() != 0xFF) continue;
-                        int marker = f.ReadByte();
-                        while (marker == 0xFF) marker = f.ReadByte();
-                        if (marker == 0xD8 || (marker >= 0xD0 && marker <= 0xD7)) continue;
-                        if (f.Read(b, 0, 2) < 2) return false;
-                        int len = (b[0] << 8) | b[1];
-                        bool sof = marker >= 0xC0 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC;
-                        if (sof)
-                        {
-                            if (f.Read(b, 0, 5) < 5) return false;
-                            h = (b[1] << 8) | b[2];
-                            w = (b[3] << 8) | b[4];
-                            return w > 0 && h > 0;
-                        }
-                        f.Position += len - 2;
-                    }
-                }
-            }
-            catch { /* 읽기 실패 → 모름 */ }
-            return false;
-        }
-
-        static int BigEndian(byte[] b, int i) => (b[i] << 24) | (b[i + 1] << 16) | (b[i + 2] << 8) | b[i + 3];
 
         static string MediaType(string path) => Path.GetExtension(path).ToLowerInvariant() switch
         {

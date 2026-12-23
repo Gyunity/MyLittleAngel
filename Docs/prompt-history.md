@@ -361,7 +361,49 @@ v3i4 문장은 전부 그대로 두고, 털 색 문장을 꼬리 털 문장 바�
 - 바꾸지 않은 것:
   - 파이프라인 설정 (tc-v5 질문 3 포함, v3i5 뿌리 문장 포함). 지금 tc-v5는 등 중간에서 솟은 꼬리를 거의 못 잡는다.
   - b907은 진행하지 않는다.
-- 다음 할 일 후보는 day6-plan.md "현재 결론"에 적었다 (만들기 전).
+- 다음 할 일 후보는 day6-plan.md "현재 결론"에 적었다.
+- 12/23: 프롬프트 문장은 그대로 두고 판단 모델만 바꿔 보기로 했다. 시험 창에서 tc-v5를 Haiku 5.5 / Sonnet 5.5로 고를 수 있게 했다 (파이프라인은 Haiku 그대로). 자세한 내용은 day6-plan.md "tc-v5 판단 모델 고르기".
+
+**tc-v5를 Sonnet 5.5로 시험 (12/23, 같은 프롬프트, 12세트 × 3회, $0.3340, 사용자가 돌림)**
+
+- 결과 파일: `Logs/tail-check/20261223-093048_claude-sonnet-5-5_tc-v5_x3.md`. 정확도 11·11·11/12, 헛경보 0/18, 오류 0.
+- b907 원본(말려서 등에 붙음): **3/3 잡음**, 모두 질문 2. Haiku는 6회 중 2회였다.
+- b907/fix(등에서 솟은 꼬리): **0/3, 모두 놓침**. 질문 3은 36회 모두 "엉덩이 끝"이라고 답했다. Haiku는 6회 중 1회였다.
+- 해석: 말린 꼬리의 닿음은 모델을 바꾸니 잡혔지만, 뿌리 위치는 두 모델 모두 질문 3으로 못 잡는다. b907/fix는 꼬리가 두꺼워서 아랫선은 엉덩이 끝 근처, 윗선은 등 앞쪽에서 몸과 만난다. 질문 3 문장은 어느 쪽을 뿌리로 볼지 정하지 않았다.
+- 프롬프트와 파이프라인 모델(Haiku)은 바꾸지 않았다. 비교표와 실루엣 측정 결과는 day6-plan.md "Sonnet 5.5 시험 결과".
+
+**tc-v5s: 질문 3의 "뿌리"를 윗선 기준으로 (12/23 추가, 시험 창 전용, 채택 안 함)**
+
+- tc-v5에서 질문 3과 관찰 칸 `tail_base_note`만 바꿨다. 질문 1·2, 판정 규칙, 답 스키마, 시스템 프롬프트는 같다. tc-v5는 그대로이고 파이프라인도 tc-v5를 쓴다.
+- 바꾼 질문 3 (원문 `ClaudeTailContactChecker.QuestionPromptV5s`):
+  > Question 3 (side view): does the tail start at the very end of the hips?
+  > - For this question, the tail base is the point where the TOP edge of the tail separates from the line of the back and starts to rise. It is not the point where the bottom edge of the tail meets the body.
+  > - Find that point by following the line of the back from the shoulders toward the rear until the top edge of the tail starts to rise from it. If the top edge of the tail stays level with the back and never rises, use the point where the tail passes the rear end of the hips.
+  > - The rear end of the hips is the end of the rounded outline of the hips, above the hind legs.
+  > - tail_base_misplaced = true if the tail base is in front of the rear end of the hips, that is, on the back.
+  > - tail_base_misplaced = false if the tail base is at the rear end of the hips.
+- 바꾼 관찰 칸: 윗선이 등선에서 갈라지는 지점이 몸의 어디인지 먼저 적고, 그다음 엉덩이 끝에서 얼마나 떨어졌는지 적는다.
+- 사용자 문장에 더한 것: 꼬리가 등과 같은 높이면 윗선이 올라가지 않아 갈라지는 지점이 없다 (통과 세트 v3i2, v3i4 2회차, v3i5 1회차). 이때는 "엉덩이 끝을 지나는 지점"을 뿌리로 본다고 정했다.
+- 위험: 기준이 "조금이라도 앞이면 실패"라서, 살짝 들린 통과 세트가 헛경보가 될 수 있다. 실루엣 측정에서 v3i4 3회차는 14%, v3i5 3회차는 7% 앞이었다.
+- **결과 (12/23, Sonnet 5.5, b907/fix, 사용자가 돌림): 뿌리 위치를 6번 모두 놓침.**
+  - 3회 실행이 두 번 있다: `Logs/tail-check/20261223-095023_claude-sonnet-5-5_tc-v5s_x3.md` (통과·통과·실패), `20261223-095205_…` (통과·통과·통과). 합계 $0.0573, 오류 0.
+  - 첫 실행의 실패 1번은 질문 2(꼬리 중간이 엉덩이 털과 붙음) 때문이다. 질문 3은 6번 모두 "엉덩이 끝"이라고 답했다.
+  - 관찰 칸은 6번 모두 "꼬리 윗선이 엉덩이 뒤쪽 끝에서 올라가기 시작한다"고 적었다. 윤곽을 재면 실제로는 몸 길이의 37.8% 앞까지 솟아 있다.
+- **결론 (사용자): 프롬프트를 바꿔도 AI 판단기로는 꼬리 뿌리 위치를 못 잡는다.** 통과 6세트 시험은 하지 않았다.
+- 뿌리 위치는 코드로 잰다 (day6-plan.md "꼬리 뿌리 위치 코드 검사"). tc-v5s와 Sonnet 선택은 시험 창에만 남긴다. 파이프라인은 tc-v5 + Haiku 5.5 그대로다.
+
+**꼬리 닿음도 코드로 잰 결과 (12/23, 무료)**
+
+- 옆모습 윤곽에서 꼬리-몸 틈을 재는 코드가 저장된 43세트에서 **43/43** 맞았다.
+- 같은 세트에서 AI 판단기는 이랬다 (세트마다 3회 합계):
+  - 처음 14세트: tc-v1 28/42 (놓침 0, 헛경보 14), tc-v4 32/42. 코드 14/14.
+  - 곧은 꼬리 12세트를 닿음 기준으로: tc-v5 질문 2 Haiku 28/36 (놓침 8), Sonnet 30/36 (놓침 6). 코드 12/12.
+- **43세트 모두 규칙을 만들 때 본 이미지라, 처음 보는 이미지로는 아직 확인하지 못했다.** 새 이미지가 10~20장 쌓이면 다시 비교한다.
+- 약점: 옆으로 휜 꼬리, 처짐 닿음 예시가 1장뿐, 흰 털 강아지는 막힌 틈에 남은 흰 배경을 구분 못 함.
+- 결정 (사용자): 프롬프트는 바꾸지 않는다.
+  - 재생성본(v3i5)은 tc-v5 + 뿌리 위치 + 틈 중 하나라도 실패면 실패.
+  - 처음 v3f 이미지는 tc-v1 + tc-v4 판정 그대로, 틈은 job.json에 기록만.
+- 방법, 기준값, 점검은 day6-plan.md "꼬리-몸 틈 코드 검사".
 
 ### 지금 기본값: v3f
 

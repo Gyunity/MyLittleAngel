@@ -70,6 +70,30 @@ namespace MyLittleAngel.Creation.Pipeline
             return null;
         }
 
+        /// <summary>12/23: 주 판단기에 맞는 꼬리 뿌리 위치 측정기 (PipelineOptions.TailBaseMeter). AI 호출이 아니라 비용 없음.
+        /// 가짜 → 같은 프리셋의 BaseMeter, Claude → SilhouetteTailBaseMeter. 예전 방식이거나 주 판단기가 없으면 null</summary>
+        public static ITailBaseMeter BaseFor(ITailContactChecker main)
+        {
+            if (main == null || Meshy.MeshyDefaults.AutoTailFixMode != Meshy.MeshyDefaults.TailFixModeTwoStep) return null;
+            if (main is FakeTailContactChecker fake) return fake.BaseMeter;
+#if UNITY_EDITOR || ANTHROPIC_DIRECT_CLIENT
+            if (main is ClaudeTailContactChecker) return new SilhouetteTailBaseMeter();
+#endif
+            return null;
+        }
+
+        /// <summary>12/23: 주 판단기에 맞는 꼬리-몸 틈 측정기 (PipelineOptions.TailGapMeter). AI 호출이 아니라 비용 없음.
+        /// 가짜 → 같은 프리셋의 GapMeter, Claude → SilhouetteTailGapMeter. 예전 방식이거나 주 판단기가 없으면 null</summary>
+        public static ITailGapMeter GapFor(ITailContactChecker main)
+        {
+            if (main == null || Meshy.MeshyDefaults.AutoTailFixMode != Meshy.MeshyDefaults.TailFixModeTwoStep) return null;
+            if (main is FakeTailContactChecker fake) return fake.GapMeter;
+#if UNITY_EDITOR || ANTHROPIC_DIRECT_CLIENT
+            if (main is ClaudeTailContactChecker) return new SilhouetteTailGapMeter();
+#endif
+            return null;
+        }
+
         /// <summary>유료 확인 창에 붙이는 한 줄 (Meshy 크레딧과 별도인 Anthropic 비용)</summary>
         public static string SpendLine(ITailContactChecker checker, string note) =>
             checker == null

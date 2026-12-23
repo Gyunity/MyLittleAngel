@@ -1,5 +1,5 @@
 // Meshy Debug 창의 [파이프라인 (실제)] 탭과 [가짜 시험] 탭.
-// 실제: MeshyDirectClient (유료). 시작 47, 진행 41, 다시 만들기 6크레딧을 확인 창으로 묻고, job은 persistentDataPath/dogs/{id}/
+// 실제: MeshyDirectClient (유료). 시작 46, 진행 40, 다시 만들기 6크레딧을 확인 창으로 묻고, job은 persistentDataPath/dogs/{id}/
 //       꼬리 판단은 Claude Haiku 5.5 tc-v1 (.env 키). 키가 없거나 실패하면 수정 없이 진행
 // 가짜 탭의 꼬리 판단은 FakeTailContactChecker (결과를 직접 고름)
 // 가짜: FakeMeshyClient (크레딧 없음, 서버 상태는 Temp/MeshyFake/state.json, job은 Temp/MeshyFakeDogs/dogs/{id}/)
@@ -31,7 +31,7 @@ namespace MyLittleAngel.Creation.EditorTools
             "리메시 POST 응답 없음 (서버엔 없음)",
             "리메시 응답 없음 + 목록 실패 (중지 → 이어하기)",
             "리메시 402 1회 (중지 → 이어하기)",
-            "riggable=false",
+            "리깅 실패 (FAILED, 0크레딧 → NotRiggable)",
             "리깅 422",
             "walking URL 만료 1회",
             "walking URL 계속 깨짐",
@@ -87,6 +87,8 @@ namespace MyLittleAngel.Creation.EditorTools
                 TailChecker = s.Checker,
                 TailConfirmChecker = TailCheckers.ConfirmFor(s.Checker), // 12/22: 1차 닿음이면 확인 판단기(TailCheckers.ConfirmPromptVersion, 가짜는 같은 프리셋)로 한 번 더
                 TailStraightChecker = TailCheckers.StraightFor(s.Checker), // 12/22 밤: 재생성본은 곧은 꼬리 검사(tc-v5, 가짜는 같은 프리셋)
+                TailBaseMeter = TailCheckers.BaseFor(s.Checker), // 12/23: 재생성본의 꼬리 뿌리 위치를 코드로 잼 (무료, 가짜는 항상 통과)
+                TailGapMeter = TailCheckers.GapFor(s.Checker), // 12/23: 꼬리-몸 틈도 코드로 잼 (재생성본·tail-detach본은 판정, 처음 이미지는 기록만)
             });
             p.Progress += pr =>
             {
@@ -135,7 +137,7 @@ namespace MyLittleAngel.Creation.EditorTools
                 using (new EditorGUILayout.HorizontalScope())
                 {
                     if (GUILayout.Button("앱 재시작 흉내")) SimulateRestart();
-                    if (GUILayout.Button("전체 시나리오 점검 (41개)")) Run("가짜 시나리오 점검", DoFakeCheck);
+                    if (GUILayout.Button("전체 시나리오 점검 (52개)")) Run("가짜 시나리오 점검", DoFakeCheck);
                 }
                 EditorGUILayout.LabelField(pipeCheckLine ?? "", EditorStyles.miniLabel);
             }
@@ -149,7 +151,7 @@ namespace MyLittleAngel.Creation.EditorTools
             using (new EditorGUI.DisabledScope(busy))
             {
                 if (!s.Fake)
-                    EditorGUILayout.HelpBox($"실제 Meshy 호출: 시작 47 (꼬리가 닿아 자동으로 고치거나 다시 만들면 {MeshyDefaults.R2MaxCost}), 진행 41, 다시 만들기 6 (+꼬리 최대 {MeshyDefaults.TailFixRounds}번 × 6). 유료 요청마다 확인 창이 뜸.\n" +
+                    EditorGUILayout.HelpBox($"실제 Meshy 호출: 시작 {MeshyDefaults.R2TotalCost} (꼬리가 닿아 자동으로 고치거나 다시 만들면 {MeshyDefaults.R2MaxCost}), 진행 {MeshyDefaults.R2TotalCost - MeshyDefaults.ImageToImageCost(MeshyDefaults.ImageModel)}, 다시 만들기 6 (+꼬리 최대 {MeshyDefaults.TailFixRounds}번 × 6). 유료 요청마다 확인 창이 뜸.\n" +
                                             "job 위치: persistentDataPath/dogs/{id}/", MessageType.Warning);
 
                 if (s.Fake)
@@ -170,9 +172,9 @@ namespace MyLittleAngel.Creation.EditorTools
                     EditorGUILayout.LabelField("꼬리 판단", s.RealCheckerNote ?? "없음", EditorStyles.wordWrappedLabel);
                     EditorGUILayout.LabelField(
                         $"tc-v1이 닿음이면 {TailCheckers.ConfirmPromptVersion}로 한 번 더 보고, 둘 다 닿음이면 {MeshyDefaults.TailRegenPromptVersion}로 다시 만들기, " +
-                        $"{TailCheckers.ConfirmPromptVersion}가 안 닿음이면 tail-detach. 재생성본은 {TailCheckers.StraightPromptVersion}(곧은 꼬리 검사) 한 번, " +
-                        $"tail-detach본은 tc-v1·{TailCheckers.ConfirmPromptVersion} 둘 다 다시 보고, 실패(둘 다 닿음)면 {MeshyDefaults.TailRegen2PromptVersion}로 한 번 더 다시 만들기, " +
-                        $"그 결과도 {TailCheckers.StraightPromptVersion} 실패면 '괜찮아요'를 막음 " +
+                        $"{TailCheckers.ConfirmPromptVersion}가 안 닿음이면 tail-detach. 재생성본은 {TailCheckers.StraightPromptVersion}(곧은 꼬리 검사) 한 번 + 꼬리 뿌리 위치 측정(코드, 무료, {TailBaseSilhouette.FailPercent:0}% 이상 실패) + 꼬리-몸 틈 측정(코드, 무료, 닿음이면 실패), " +
+                        $"tail-detach본은 tc-v1·{TailCheckers.ConfirmPromptVersion} 둘 다 다시 보고 틈도 재서, 실패(둘 다 닿음 또는 틈이 닿음)면 {MeshyDefaults.TailRegen2PromptVersion}로 한 번 더 다시 만들기, " +
+                        $"그 결과도 {TailCheckers.StraightPromptVersion}·뿌리 위치·틈 중 하나라도 실패면 '괜찮아요'를 막음 " +
                         $"(꼬리 처리 1번 = 실제 Meshy {MeshyDefaults.ImageToImageCost(MeshyDefaults.ImageModel)}크레딧, 세트당 최대 {MeshyDefaults.TailFixRounds}번). " +
                         $"판단은 세트당 최대 {TailCheckers.MaxChecksPerSet}회, 1회 약 $0.0005 (Anthropic). 키가 없거나 1차 판단이 실패하면 수정 없이 진행",
                         EditorStyles.wordWrappedMiniLabel);
@@ -257,13 +259,13 @@ namespace MyLittleAngel.Creation.EditorTools
                 if (GUILayout.Button("가짜 서버 초기화")) ApplyInject(true);
             }
             EditorGUILayout.LabelField($"현재: 소요 {sc.StageSeconds}초, 실패1회[{string.Join(",", sc.FailOnce.Keys)}] 실패계속[{string.Join(",", sc.FailAlways.Keys)}] " +
-                $"응답없음[{string.Join(",", sc.PostNoResponse.Keys)}] 402[{string.Join(",", sc.Http402Once)}] riggable={!sc.NotRiggable} 422={sc.RigPoseFailed422} " +
+                $"응답없음[{string.Join(",", sc.PostNoResponse.Keys)}] 402[{string.Join(",", sc.Http402Once)}] 422={sc.RigPoseFailed422} " +
                 $"URL깨짐={sc.BrokenUrlType ?? "-"}{(sc.BrokenUrlAlways ? "(계속)" : "")} 목록실패={sc.ListFailOnce} " +
                 $"꼬리수정실패={sc.TailFixFail ?? "-"} 꼬리수정응답없음={(sc.TailFixNoResponse.HasValue ? sc.TailFixNoResponse.ToString() : "-")}", EditorStyles.wordWrappedMiniLabel);
 
             using (new EditorGUILayout.HorizontalScope())
             {
-                expireStageIdx = EditorGUILayout.Popup("작업 만료", expireStageIdx, StageNames.Display);
+                expireStageIdx = EditorGUILayout.Popup("작업 만료", Mathf.Min(expireStageIdx, StageNames.Display.Length - 1), StageNames.Display);
                 var job = fakeSlot.Job;
                 using (new EditorGUI.DisabledScope(job?.Stage(StageNames.Display[expireStageIdx]).TaskId == null))
                     if (GUILayout.Button("현재 job의 이 단계 만료", GUILayout.Width(160)))
@@ -299,7 +301,7 @@ namespace MyLittleAngel.Creation.EditorTools
                 case 5: sc.PostNoResponse[FakeTypes.Remesh] = false; break;
                 case 6: sc.PostNoResponse[FakeTypes.Remesh] = true; sc.ListFailOnce = true; break;
                 case 7: sc.Http402Once.Add(FakeTypes.Remesh); break;
-                case 8: sc.NotRiggable = true; break;
+                case 8: sc.FailAlways[FakeTypes.Rig] = "pose_estimation_failed"; break;
                 case 9: sc.RigPoseFailed422 = true; break;
                 case 10: sc.BrokenUrlType = FakeTypes.Rig; break;
                 case 11: sc.BrokenUrlType = FakeTypes.Rig; sc.BrokenUrlAlways = true; break;
@@ -354,12 +356,11 @@ namespace MyLittleAngel.Creation.EditorTools
                 EditorGUILayout.LabelField($"꼬리: 이미지 세트 {j.ImageSet}, 경로 {j.TailFixRoute ?? "-"}, 꼬리 처리 {j.TailFixTotalAttempts}/{MeshyDefaults.TailFixRounds}번" +
                                            $"{(j.TailFixPrompt != null ? $" (1번째 {j.TailFixPrompt}" + (j.TailFix2Prompt != null ? $", 2번째 {j.TailFix2Prompt})" : ")") : "")}, " +
                                            $"3D 입력 {input}", EditorStyles.miniLabel);
-                foreach (var c in j.TailChecks.AsEnumerable().Reverse().Take(8))
+                // AI 판단 + 코드 검사(뿌리 위치, 틈), 최근 것부터. note = 곧은 꼬리 검사(tc-v5) 관찰 칸
+                foreach (var (text, note) in j.TailLog().Take(DogCreationJob.MaxTailLogPerSet))
                 {
-                    EditorGUILayout.LabelField("  " + c, EditorStyles.wordWrappedMiniLabel);
-                    // 12/22 밤: 곧은 꼬리 검사(tc-v5) 관찰 칸
-                    if (c.IsStraight && (c.FrontNote != null || c.SideNote != null || c.BaseNote != null))
-                        EditorGUILayout.LabelField($"      앞: {c.FrontNote ?? "-"} / 뿌리: {c.BaseNote ?? "-"} / 옆: {c.SideNote ?? "-"}", EditorStyles.wordWrappedMiniLabel);
+                    EditorGUILayout.LabelField("  " + text, EditorStyles.wordWrappedMiniLabel);
+                    if (note != null) EditorGUILayout.LabelField("      " + note, EditorStyles.wordWrappedMiniLabel);
                 }
             }
             if (j.TailBlocked)
@@ -367,7 +368,7 @@ namespace MyLittleAngel.Creation.EditorTools
             if (j.ShoulderHeightCm.HasValue)
                 EditorGUILayout.LabelField($"어깨 높이 {j.ShoulderHeightCm}cm (저장만, height_meters 변환 전)", EditorStyles.miniLabel);
             if (j.Riggable == false)
-                EditorGUILayout.LabelField($"riggable=false  reasons [{string.Join(", ", j.RigReasons ?? new List<string>())}]", EditorStyles.miniLabel);
+                EditorGUILayout.LabelField($"예전 리깅 확인 (지금은 안 봄): riggable=false  reasons [{string.Join(", ", j.RigReasons ?? new List<string>())}]", EditorStyles.miniLabel);
             if (j.LastError != null)
                 EditorGUILayout.HelpBox(j.LastError.ToString(), j.State == JobState.Paused ? MessageType.Warning : MessageType.Error);
             if (j.State == JobState.Done)

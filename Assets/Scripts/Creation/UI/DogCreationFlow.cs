@@ -3,7 +3,7 @@
 // 모드 (Docs/day6-plan.md 2장, 3장):
 //   가짜 시험: FakeMeshyClient(에디터 전용) + FakeTailContactChecker, 크레딧 없음, 묻지 않음.
 //   실제: MeshyDirectClient(UNITY_EDITOR || MESHY_DIRECT_CLIENT) + TailCheckers.ForRealMode() (Claude tc-v1, 없으면 꼬리 확인 없이).
-//         유료 요청 전에는 항상 화면의 비용 확인(CreationScreen.Spend)을 거침 (시작 최대 59크레딧 + 꼬리 판단 Anthropic 별도).
+//         유료 요청 전에는 항상 화면의 비용 확인(CreationScreen.Spend)을 거침 (시작 최대 58크레딧 + 꼬리 판단 Anthropic 별도).
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -351,7 +351,7 @@ namespace MyLittleAngel.Creation.UI
             return RunGuarded(ct => Pipe().ConfirmAsync(Job, ct));
         }
 
-        /// <summary>12/22: 꼬리가 몸에 붙어 '괜찮아요'가 막힌 job (job.json tailBlocked). 12/22 밤: 꼬리 확인을 못 해서 막힌 job도</summary>
+        /// <summary>12/22: 꼬리 문제(몸에 붙음, 12/23부터 뿌리 위치 실패도)로 '괜찮아요'가 막힌 job (job.json tailBlocked). 12/22 밤: 꼬리 확인을 못 해서 막힌 job도</summary>
         public bool TailBlocked => Job?.TailBlocked == true;
 
         /// <summary>막힌 이유에 맞는 안내 (꼬리 붙음 / 꼬리 확인 못 함)</summary>
@@ -434,6 +434,10 @@ namespace MyLittleAngel.Creation.UI
                 TailConfirmChecker = activeConfirmChecker = TailCheckers.ConfirmFor(activeChecker),
                 // 12/22 밤: 재생성본(v3i5)은 곧은 꼬리 검사 한 번 (실제 TailCheckers.StraightPromptVersion = tc-v5, 가짜는 같은 프리셋)
                 TailStraightChecker = TailCheckers.StraightFor(activeChecker),
+                // 12/23: 재생성본의 꼬리 뿌리 위치는 코드로 잼 (무료, 가짜는 항상 통과)
+                TailBaseMeter = TailCheckers.BaseFor(activeChecker),
+                // 12/23: 꼬리-몸 틈도 코드로 잼 (무료). 재생성본·tail-detach본은 닿음이면 실패, 처음 이미지는 기록만
+                TailGapMeter = TailCheckers.GapFor(activeChecker),
             });
             p.Progress += OnProgress;
             p.JobChanged += j =>
@@ -573,7 +577,6 @@ namespace MyLittleAngel.Creation.UI
                 case StageNames.TailFix2: return CreationStep.TailCheck;
                 case StageNames.MultiImageTo3D:
                 case StageNames.Remesh: return CreationStep.Build3D;
-                case StageNames.RigCheck:
                 case StageNames.Rig: return CreationStep.Rig;
             }
             // 단계 없는 보고: 사진 준비(Preview), 받는 중·완료(Build)

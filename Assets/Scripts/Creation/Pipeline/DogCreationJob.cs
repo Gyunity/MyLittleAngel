@@ -20,7 +20,7 @@ namespace MyLittleAngel.Creation.Pipeline
         Paused,          // 중지, 네트워크·402 등. RunAsync로 이어감
         Done,            // model.glb 있음
         Failed,          // 작업 실패 (재시도 후에도), 422, 다운로드 실패. RunAsync로 다시 시도 가능
-        NotRiggable,     // rig check riggable=false. 리깅하지 않음, remesh.glb만 있음
+        NotRiggable,     // 리깅 실패 (작업 FAILED 또는 422, 0크레딧). 이유는 rigFailure, remesh.glb만 있음. 12/23 전 job은 rig check riggable=false
     }
 
     /// <summary>job을 만든 모드 (job.json "mode")</summary>
@@ -38,6 +38,7 @@ namespace MyLittleAngel.Creation.Pipeline
         public const string ImageToImage = "image-to-image";
         public const string MultiImageTo3D = "multi-image-to-3d";
         public const string Remesh = "remesh";
+        /// <summary>12/23에 없앤 단계. 예전 job.json에 기록이 남아 있을 수 있고, 파이프라인은 보지 않음 (디버그 창 단계별 탭의 시험 버튼은 따로)</summary>
         public const string RigCheck = "rig-check";
         public const string Rig = "rig";
 
@@ -51,9 +52,9 @@ namespace MyLittleAngel.Creation.Pipeline
         /// <summary>진행 표시용 (Meshy 작업 아님): 비전 AI 꼬리 판단</summary>
         public const string TailCheck = "tail-check";
 
-        public static readonly string[] All = { ImageToImage, MultiImageTo3D, Remesh, RigCheck, Rig };
+        public static readonly string[] All = { ImageToImage, MultiImageTo3D, Remesh, Rig };
         /// <summary>화면 표시 순서 (선택 단계 포함)</summary>
-        public static readonly string[] Display = { ImageToImage, TailFix, TailFix2, MultiImageTo3D, Remesh, RigCheck, Rig };
+        public static readonly string[] Display = { ImageToImage, TailFix, TailFix2, MultiImageTo3D, Remesh, Rig };
 
         /// <summary>꼬리 처리 단계 (tail-fix, tail-fix-2)</summary>
         public static bool IsTailFix(string stage) => stage == TailFix || stage == TailFix2;
@@ -123,6 +124,109 @@ namespace MyLittleAngel.Creation.Pipeline
         static string Yn(bool? v, string yes, string no) => v == null ? "?" : v.Value ? yes : no;
     }
 
+    /// <summary>12/23: 재생성본 옆모습에서 꼬리 뿌리 위치를 코드로 잰 기록 1회 (TailBaseSilhouette, AI 호출 아님). tailChecks처럼 지우지 않고 쌓음</summary>
+    [Preserve]
+    public class TailBaseRecord
+    {
+        [JsonProperty("imageSet")] public int ImageSet;
+        /// <summary>2: 1번째 재생성본, 3: 2번째 재생성본 (TailCheckRecord.Round와 같음)</summary>
+        [JsonProperty("round")] public int Round;
+        [JsonProperty("imageTaskId")] public string ImageTaskId;
+        [JsonProperty("meter")] public string Meter;
+        [JsonProperty("sideImage")] public string SideImage;
+        /// <summary>측정값: 엉덩이 끝부터 꼬리 윗선이 솟아 있는 구간 ÷ 몸 길이 (%). null이면 못 잼 (Error 참고)</summary>
+        [JsonProperty("percent")] public float? Percent;
+        /// <summary>잴 때의 기준값 (%). 이 값 이상이면 실패 (TailBaseSilhouette.FailPercent)</summary>
+        [JsonProperty("failPercent")] public float FailPercent;
+        [JsonProperty("pass")] public bool? Pass;
+        [JsonProperty("error", NullValueHandling = NullValueHandling.Ignore)] public string Error;
+        [JsonProperty("utc")] public string Utc;
+
+        public override string ToString() =>
+            $"세트 {ImageSet} {Round}차 뿌리 위치 [{Meter}] " +
+            (Percent is { } p ? $"{(Pass == true ? "통과" : "실패")} {p:0.0}% (기준 {FailPercent:0}% 이상 실패, {SideImage})" : $"못 잼: {Error}");
+    }
+
+    /// <summary>12/23: 옆모습에서 꼬리-몸 틈을 코드로 잰 기록 1회 (TailGapSilhouette, AI 호출 아님). tailChecks처럼 지우지 않고 쌓음.
+    /// 재생성본·tail-detach본은 판정에 쓰고(닿음이면 실패), 처음 이미지는 기록만 (recordOnly)</summary>
+    [Preserve]
+    public class TailGapRecord
+    {
+        [JsonProperty("imageSet")] public int ImageSet;
+        /// <summary>1: 원래 이미지, 2: 1번째 꼬리 처리본, 3: 2번째 재생성본 (TailCheckRecord.Round와 같음)</summary>
+        [JsonProperty("round")] public int Round;
+        /// <summary>true면 기록만 하고 흐름에는 쓰지 않음</summary>
+        [JsonProperty("recordOnly")] public bool RecordOnly;
+        [JsonProperty("imageTaskId")] public string ImageTaskId;
+        [JsonProperty("meter")] public string Meter;
+        [JsonProperty("sideImage")] public string SideImage;
+        /// <summary>코드 판정: 닿음. null이면 못 잼 (Error 참고)</summary>
+        [JsonProperty("touching")] public bool? Touching;
+
+        // 측정값 (뜻은 TailGapSilhouette.Result)
+        [JsonProperty("narrowPercent")] public float? NarrowPercent;
+        [JsonProperty("minGapPx")] public int? MinGapPx;
+        [JsonProperty("gapLimitPx")] public float? GapLimitPx;
+        [JsonProperty("rootPercent")] public float? RootPercent;
+        [JsonProperty("rootSharePercent")] public float? RootSharePercent;
+        /// <summary>null이면 처진 꼬리 없음 (또는 못 잼)</summary>
+        [JsonProperty("hangPercent")] public float? HangPercent;
+
+        // 잴 때의 기준값 (%)
+        [JsonProperty("gapLimitPercent")] public float GapLimitPercent;
+        [JsonProperty("narrowLimitPercent")] public float NarrowLimitPercent;
+        [JsonProperty("hangLimitPercent")] public float HangLimitPercent;
+        [JsonProperty("rootLimitPercent")] public float RootLimitPercent;
+        [JsonProperty("rootShareLimitPercent")] public float RootShareLimitPercent;
+
+        [JsonProperty("error", NullValueHandling = NullValueHandling.Ignore)] public string Error;
+        [JsonProperty("utc")] public string Utc;
+
+        /// <summary>측정값과 지금 기준값을 채움</summary>
+        public void Set(TailGapResult r)
+        {
+            SideImage = r.SideImage;
+            Touching = r.Touching;
+            Error = r.Error;
+            if (r.Value is { } v)
+            {
+                NarrowPercent = v.Narrow;
+                MinGapPx = v.MinGapPx;
+                GapLimitPx = v.GapLimitPx;
+                RootPercent = v.Root;
+                RootSharePercent = v.RootShare;
+                HangPercent = v.Hang;
+            }
+            GapLimitPercent = TailGapSilhouette.GapLimit;
+            NarrowLimitPercent = TailGapSilhouette.NarrowLimit;
+            HangLimitPercent = TailGapSilhouette.HangLimit;
+            RootLimitPercent = TailGapSilhouette.RootLimit;
+            RootShareLimitPercent = TailGapSilhouette.RootShareLimit;
+        }
+
+        /// <summary>측정값 한 줄 (못 쟀으면 이유)</summary>
+        [JsonIgnore] public string Values => Touching == null ? Error
+            : TailGapSilhouette.Describe(NarrowPercent ?? 0, RootPercent ?? 0, RootSharePercent ?? 0, HangPercent, MinGapPx, GapLimitPx ?? 0);
+
+        public override string ToString() =>
+            $"세트 {ImageSet} {Round}차 틈{(RecordOnly ? " (기록만)" : "")} [{Meter}] " +
+            (Touching is { } t ? $"{(t ? "닿음" : "안 닿음")}: {Values} ({SideImage})" : $"못 잼: {Error}");
+    }
+
+    /// <summary>12/23: 리깅 실패 이유 (작업 FAILED의 task_error 또는 POST 422 응답). 리깅을 다시 요청하면 비움</summary>
+    [Preserve]
+    public class RigFailureRecord
+    {
+        /// <summary>실패한 리깅 작업. 422면 작업이 만들어지지 않아 null</summary>
+        [JsonProperty("taskId")] public string TaskId;
+        [JsonProperty("type")] public string Type;
+        [JsonProperty("code")] public string Code;
+        [JsonProperty("message")] public string Message;
+        [JsonProperty("utc")] public string Utc;
+
+        public override string ToString() => $"{Type}{(Code != null && Code != Type ? "/" + Code : "")}: {Message}";
+    }
+
     public static class StageStatus
     {
         public const string Creating = "CREATING";        // POST 보내기 직전에 저장
@@ -188,6 +292,9 @@ namespace MyLittleAngel.Creation.Pipeline
         [JsonProperty("previewImages")] public List<string> PreviewImages = new(); // job 폴더 기준 상대 경로
         /// <summary>받은 파일(상대 경로) → 그 파일을 받은 작업 id. 같은 작업이면 다시 받지 않음.</summary>
         [JsonProperty("downloads")] public Dictionary<string, string> Downloads = new();
+        /// <summary>12/23: 리깅이 실패한 이유. 없으면 실패한 적 없거나 다시 요청함</summary>
+        [JsonProperty("rigFailure", NullValueHandling = NullValueHandling.Ignore)] public RigFailureRecord RigFailure;
+        /// <summary>예전 job(12/23 전)의 리깅 확인 결과. 지금은 쓰지 않음 (rigReasons도)</summary>
         [JsonProperty("riggable")] public bool? Riggable;
         [JsonProperty("rigReasons")] public List<string> RigReasons;
         [JsonProperty("modelPath")] public string ModelPath;     // job 폴더 기준 상대 경로
@@ -219,13 +326,17 @@ namespace MyLittleAngel.Creation.Pipeline
         [JsonProperty("tailBlocked")] public bool TailBlocked;
         /// <summary>막힌 이유 (화면·로그용)</summary>
         [JsonProperty("tailBlockedReason", NullValueHandling = NullValueHandling.Ignore)] public string TailBlockedReason;
-        /// <summary>12/22 밤: 꼬리가 붙어서가 아니라 재생성본 꼬리 확인(tc-v5)을 다시 해도 못 해서 막음. 안내 문구가 다름
+        /// <summary>12/22 밤: 꼬리가 붙어서가 아니라 재생성본 꼬리 확인(tc-v5, 12/23부터 뿌리 위치·틈 측정도. tail-detach본은 틈 측정)을 다시 해도 못 해서 막음. 안내 문구가 다름
         /// (DogCreationPipeline.BlockedMessageOf). 새 이미지 세트가 되면 false</summary>
         [JsonProperty("tailBlockedUnchecked", DefaultValueHandling = DefaultValueHandling.Ignore)] public bool TailBlockedUnchecked;
 
         /// <summary>이 세트에서 보낸 꼬리 처리(Meshy) 횟수 합계</summary>
         [JsonIgnore] public int TailFixTotalAttempts => TailFixAttempts + TailFix2Attempts;
         [JsonProperty("tailChecks")] public List<TailCheckRecord> TailChecks = new();
+        /// <summary>12/23: 재생성본의 꼬리 뿌리 위치 측정 기록 (측정값 %·기준값 %)</summary>
+        [JsonProperty("tailBaseChecks")] public List<TailBaseRecord> TailBaseChecks = new();
+        /// <summary>12/23: 꼬리-몸 틈 측정 기록 (재생성본·tail-detach본은 판정, 처음 이미지는 기록만)</summary>
+        [JsonProperty("tailGapChecks")] public List<TailGapRecord> TailGapChecks = new();
         /// <summary>보호자가 입력한 어깨 높이(cm). height_meters로 바꾸는 계수 k는 아직 정하지 않아 저장만 함</summary>
         [JsonProperty("shoulderHeightCm")] public float? ShoulderHeightCm;
 
@@ -271,6 +382,35 @@ namespace MyLittleAngel.Creation.Pipeline
         /// <summary>그 이미지에 곧은 꼬리 검사를 한 횟수 (오류면 한 번 다시 하므로 최대 2)</summary>
         public int TailStraightCount(int imageSet, int round) =>
             TailChecks.Count(c => c.ImageSet == imageSet && c.Round == round && c.Purpose == TailCheckRecord.PurposeStraight);
+
+        /// <summary>12/23: 재생성본의 꼬리 뿌리 위치 측정 기록 (round 2: 1번째 재생성본, 3: 2번째 재생성본)</summary>
+        public TailBaseRecord TailBase(int imageSet, int round) =>
+            TailBaseChecks.LastOrDefault(c => c.ImageSet == imageSet && c.Round == round);
+
+        /// <summary>그 이미지를 잰 횟수 (못 재면 한 번 다시 하므로 최대 2)</summary>
+        public int TailBaseCount(int imageSet, int round) =>
+            TailBaseChecks.Count(c => c.ImageSet == imageSet && c.Round == round);
+
+        /// <summary>12/23: 꼬리-몸 틈 측정 기록 (round 1: 원래 이미지, 2: 1번째 꼬리 처리본, 3: 2번째 재생성본)</summary>
+        public TailGapRecord TailGap(int imageSet, int round) =>
+            TailGapChecks.LastOrDefault(c => c.ImageSet == imageSet && c.Round == round);
+
+        /// <summary>그 이미지의 틈을 잰 횟수 (재생성본·tail-detach본은 못 재면 한 번 다시 하므로 최대 2, 기록만이면 1)</summary>
+        public int TailGapCount(int imageSet, int round) =>
+            TailGapChecks.Count(c => c.ImageSet == imageSet && c.Round == round);
+
+        /// <summary>이미지 세트 하나에 쌓일 수 있는 꼬리 기록 최대 줄 수: AI 판단 6 + 뿌리 위치 4 + 틈 5</summary>
+        public const int MaxTailLogPerSet = 15;
+
+        /// <summary>12/23: 화면(디버그 창, 생성 화면 개발용 칸)에 보일 꼬리 기록. AI 판단과 코드 검사(뿌리 위치, 틈)를 섞어 최근 것부터.
+        /// note는 곧은 꼬리 검사(tc-v5)의 관찰 칸 (없으면 null)</summary>
+        public IEnumerable<(string text, string note)> TailLog() =>
+            TailChecks.Select(c => (utc: c.Utc, text: c.ToString(), note: c.IsStraight && (c.FrontNote != null || c.SideNote != null || c.BaseNote != null)
+                    ? $"앞: {c.FrontNote ?? "-"} / 뿌리: {c.BaseNote ?? "-"} / 옆: {c.SideNote ?? "-"}" : null))
+                .Concat(TailBaseChecks.Select(c => (utc: c.Utc, text: "(코드) " + c, note: (string)null)))
+                .Concat(TailGapChecks.Select(c => (utc: c.Utc, text: "(코드) " + c, note: (string)null)))
+                .OrderByDescending(x => x.utc, StringComparer.Ordinal)
+                .Select(x => (x.text, x.note));
 
         /// <summary>3D 생성 입력이 되는 이미지 단계</summary>
         [JsonIgnore] public string BuildImageStage =>
@@ -325,6 +465,8 @@ namespace MyLittleAngel.Creation.Pipeline
             job.PreviewImages ??= new();
             job.Downloads ??= new();
             job.TailChecks ??= new();
+            job.TailBaseChecks ??= new();
+            job.TailGapChecks ??= new();
             foreach (var s in StageNames.All) job.Stage(s);
             return job;
         }

@@ -78,7 +78,7 @@ namespace MyLittleAngel.Creation.EditorTools
                 ("R9. 실제 job(모드 없는 예전 job 포함) + 가짜 모드 시작 → 제안 안 뜸, 파이프라인도 막음", RealJobFakeMode),
                 ("R10. 모드 없는 확인 대기 job (85e1 복제) + 실제 모드 → 제안 뜸, 만료면 다시 만들기만", Legacy85e1),
                 ("R11. 폴링 중 종료 → 작업 만료 → 이어서: 비용 확인이 먼저, 취소하면 POST 0", ExpiredResumeAsksSpend),
-                ("R12. 확인(41)만 받은 진행 중 이미지 만료 → 새 이미지 POST 전에 따로 물음, 취소하면 POST 0", ConfirmThenImageExpired),
+                ("R12. 확인(40)만 받은 진행 중 이미지 만료 → 새 이미지 POST 전에 따로 물음, 취소하면 POST 0", ConfirmThenImageExpired),
                 // 12/22 저녁: 꼬리가 붙은 채로는 3D로 넘어가지 않음
                 ("R13. 꼬리 2번째 재생성(v3i5) 폴링 중 종료 → 이어서: 같은 작업, 꼬리 처리 POST 2 그대로, 앞 판단·tc-v5 기록 다시 안 함", KillDuringTailFix2),
                 ("R14. 재생성 2번 모두 tc-v5 실패 → '괜찮아요' 막힘, 재시작해도 막힘, 사진 바꾸기", TailBlockedConfirm),
@@ -280,7 +280,7 @@ namespace MyLittleAngel.Creation.EditorTools
 
             await f2.ConfirmAsync();
             var done = Stats(f2);
-            s.E(f2.Screen == CreationScreen.Done && done.TotalPosts == 5, $"괜찮아요 → 완료, POST 5 ({f2.Screen}, {done})");
+            s.E(f2.Screen == CreationScreen.Done && done.TotalPosts == 4, $"괜찮아요 → 완료, POST 4 ({f2.Screen}, {done})");
             Calls(s, f2, f2.FakeChecker.Calls);
         }
 
@@ -306,7 +306,7 @@ namespace MyLittleAngel.Creation.EditorTools
             if (f2.Job == null) return;
             s.E(f2.Job.Stage(Gen).Mode == DogCreationPipeline.ModeReuse && f2.Job.Stage(Remesh).Mode == DogCreationPipeline.ModePoll
                 && f2.Job.Stage(Remesh).TaskId == remeshId, $"3D 재사용, 리메시 같은 작업 이어서 ({f2.Job.Stage(Gen).Mode}, {f2.Job.Stage(Remesh).Mode})");
-            s.E(st.PostsOf(Gen) == 1 && st.PostsOf(Remesh) == 1 && st.TotalPosts == 5, $"POST 5 (중복 없음) ({st})");
+            s.E(st.PostsOf(Gen) == 1 && st.PostsOf(Remesh) == 1 && st.TotalPosts == 4, $"POST 4 (중복 없음) ({st})");
             Calls(s, f2, f2.FakeChecker.Calls);
         }
 
@@ -455,14 +455,14 @@ namespace MyLittleAngel.Creation.EditorTools
             {
                 BaseDir = FakeDir,
                 TailChecker = tail,
-                ConfirmSpend = p => { asked.Add(p); return Task.FromResult(p.Credits == 41); }, // 3D는 진행, 그 밖은 취소
+                ConfirmSpend = p => { asked.Add(p); return Task.FromResult(p.Credits == 40); }, // 3D는 진행, 그 밖은 취소
             });
             var job = DogCreationJob.Load(f1.Job.Dir);
             Exception ex = null;
             try { await pipe.ConfirmAsync(job); }
             catch (Exception e) { ex = e; }
             var st = new FakeMeshyClient(f1.FakeStatePath).Stats;
-            s.E(asked.Select(a => a.Credits).SequenceEqual(new[] { 41, 12 }), $"확인 41 뒤 새 이미지 12를 따로 물음 ({string.Join(", ", asked.Select(a => a.Credits))})");
+            s.E(asked.Select(a => a.Credits).SequenceEqual(new[] { 40, 12 }), $"확인 40 뒤 새 이미지 12를 따로 물음 ({string.Join(", ", asked.Select(a => a.Credits))})");
             s.E(ex is MeshyException { Kind: MeshyErrorKind.Canceled } && st.TotalPosts == before, $"취소 → POST 0 ({st})");
             s.E(job.State == JobState.Paused, $"job은 Paused ({job.State})");
             s.E(true, $"호출 수 (점검 전체, 1차 실행 포함): {st}, 판단 1차 {f1.FakeChecker.Calls} + 이어서 {tail.Calls}");

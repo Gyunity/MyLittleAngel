@@ -42,6 +42,7 @@ namespace MyLittleAngel.Creation.Meshy
         public Dictionary<string, bool> PostNoResponse = new();
         /// <summary>이 type의 다음 POST 1번이 402</summary>
         public HashSet<string> Http402Once = new();
+        /// <summary>리깅 확인(rig-check) 결과가 riggable=false. 파이프라인은 12/23부터 확인을 안 하므로 예전 job 흉내에만. 리깅 실패는 FailAlways["rig"]</summary>
         public bool NotRiggable;
         /// <summary>리깅 POST가 422 (포즈 추정 실패)</summary>
         public bool RigPoseFailed422;

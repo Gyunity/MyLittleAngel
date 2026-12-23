@@ -1,4 +1,4 @@
-// 4일차: 사진 → image-to-image(멀티뷰) → 유저 확인 → multi-image-to-3d → remesh → rig check → rigging → walking.glb (R2 고정).
+// 4일차: 사진 → image-to-image(멀티뷰) → 유저 확인 → multi-image-to-3d → remesh → rigging → walking.glb (R2 고정).
 // resume·재시도 규칙은 Tools/meshy-test/run.js(makePlan, runStage, createAndPoll, download)를 옮김:
 //   단계마다 GET으로 확인 → SUCCEEDED이고 만료 전이면 재사용 / 진행 중이면 이어서 폴링 / 그 외는 새로 요청.
 //   한 단계를 새로 요청하면 뒤 단계도 모두 새로 요청 (입력이 달라지므로).
@@ -9,7 +9,12 @@
 //   재생성·수정 뒤 재판단은 tc-v1 1회 (기록용, 결과와 상관없이 그 이미지로 진행). MeshyDefaults.AutoTailFixMode로 예전 방식으로 되돌림.
 //   12/22 저녁: 재판단 둘 다 닿음 → 2번째 재생성 → 그래도 닿으면 '괜찮아요' 막기.
 //   12/22 밤: 재생성 프롬프트 v3h·v3h2 → v3i5 (곧은 꼬리). 재생성본 재판단은 곧은 꼬리 검사 tc-v5 한 번 (통과가 아니면 2번째 재생성, 그래도 아니면 막기).
-//     tail-detach본 재판단은 그대로 tc-v1 + 확인. 원래 이미지 판단(tc-v1 + 확인)과 최대 59도 그대로.
+//   12/23: 재생성본은 꼬리 뿌리 위치도 코드로 잼 (TailBaseMeter, 무료). tc-v5 실패 또는 뿌리 위치 실패면 실패. 못 재면 한 번 다시, 그래도 못 재면 막기.
+//     같은 날: 꼬리-몸 틈도 코드로 잼 (TailGapMeter, 무료). 재생성본은 셋(tc-v5·뿌리 위치·틈) 중 하나라도 실패면 실패, 못 잰 규칙은 뿌리 위치와 같음.
+//     tail-detach본은 tc-v1·확인이 둘 다 닿음이거나 틈이 닿음이면 실패 → v3i5 재생성 (AI가 안 닿음이라 해도 붙은 꼬리를 넘기지 않게).
+//     처음 이미지는 틈을 job.json에 기록만 하고 판정(tc-v1 + 확인)은 그대로.
+//   12/23: 리깅 확인(rig-check) 단계를 없앰. 리메시 뒤 바로 리깅. 확인은 미리보기 이미지만 보고 포메 2번 모두 False였지만 리깅은 성공했고,
+//     리깅 실패는 0크레딧이라 확인(1크레딧)이 필요 없음. 리깅이 실패하면 오류 코드·이유(rigFailure)와 remesh.glb를 남기고 NotRiggable. 1마리 46, 최대 58.
 //   상한은 Post()에서 보낼 때마다 job.tailFixAttempts를 먼저 올려 저장하는 것으로 보장 (자동 재시도·다시 보내기도 막힘).
 //   수정이 실패하거나 상한에 걸리면 원래 이미지로 진행. 판단이 실패하면 수정 없이 진행. (Docs/day6-plan.md 1장)
 using System;
@@ -26,7 +31,7 @@ namespace MyLittleAngel.Creation.Pipeline
     public enum PipelinePhase
     {
         Preview, // 확인 전: 사진 전처리 → 리깅용 이미지 (별도 화면)
-        Build,   // 확인 후: 생성 → 리메시 → 리깅 확인 → 리깅 → 다운로드
+        Build,   // 확인 후: 생성 → 리메시 → 리깅 → 다운로드
     }
 
     public struct PipelineProgress
@@ -57,7 +62,7 @@ namespace MyLittleAngel.Creation.Pipeline
     {
         /// <summary>job 위치: {BaseDir}/dogs/{id}/. 기본 persistentDataPath</summary>
         public string BaseDir;
-        /// <summary>시작·다시 만들기 전 필요한 잔액 (1마리 47)</summary>
+        /// <summary>시작·다시 만들기 전 필요한 잔액 (1마리 46)</summary>
         public int MinBalance = MeshyDefaults.R2TotalCost;
         public int MaxPhotos = 3;
         public string ImageModel = MeshyDefaults.ImageModel;
@@ -80,6 +85,12 @@ namespace MyLittleAngel.Creation.Pipeline
         /// <summary>12/22 밤: 재생성본(v3i5)의 곧은 꼬리 검사 (실제 모드 TailCheckers.StraightPromptVersion = tc-v5).
         /// 재생성 뒤 재판단을 tc-v1 + 확인 대신 이것 한 번으로. null이면 재생성본도 tc-v1 + 확인 (12/22 저녁 방식)</summary>
         public ITailContactChecker TailStraightChecker;
+        /// <summary>12/23: 재생성본(v3i5) 옆모습에서 꼬리 뿌리 위치를 코드로 재기 (실제 모드 SilhouetteTailBaseMeter, 무료).
+        /// 두 단계 방식에서만 씀. null이면 재지 않음 (12/22 밤 방식)</summary>
+        public ITailBaseMeter TailBaseMeter;
+        /// <summary>12/23: 옆모습에서 꼬리-몸 틈을 코드로 재기 (실제 모드 SilhouetteTailGapMeter, 무료).
+        /// 재생성본(v3i5)과 tail-detach본은 닿음이면 실패, 처음 이미지는 job.json에 기록만. 두 단계 방식에서만 씀. null이면 재지 않음</summary>
+        public ITailGapMeter TailGapMeter;
 
         public PipelineOptions() => BaseDir = Application.persistentDataPath;
     }
@@ -99,12 +110,16 @@ namespace MyLittleAngel.Creation.Pipeline
         public const string FixPreviewPrefix = "fix_";
         /// <summary>2번째 꼬리 재생성본 미리보기 (preview/fix2_view_1.png)</summary>
         public const string Fix2PreviewPrefix = "fix2_";
-        /// <summary>꼬리가 몸에 붙은 채라 확인('괜찮아요')을 막을 때 보여 줄 말</summary>
-        public const string TailBlockedMessage = "꼬리가 몸에 붙어 있어요. 다시 만들기를 눌러 주세요";
+        /// <summary>꼬리 문제(몸에 붙음, 뿌리 위치 실패)가 남아 확인('괜찮아요')을 막을 때 보여 줄 말. 12/23: 두 경우에 다 맞는 말로 바꿈 (사용자 결정)</summary>
+        public const string TailBlockedMessage = "꼬리 모양이 잘 안 나왔어요. 다시 만들기를 눌러 주세요";
         /// <summary>12/22 밤: 재생성본 곧은 꼬리 검사(tc-v5)가 다시 판단해도 오류 → 확인 못 한 이미지도 3D로 넘기지 않음</summary>
         public const string TailUncheckedMessage = "꼬리 확인을 못 했어요. 다시 만들기를 눌러 주세요";
         /// <summary>곧은 꼬리 검사를 한 이미지당 최대 몇 번 (오류면 한 번 다시)</summary>
         public const int StraightTriesPerImage = 2;
+        /// <summary>12/23: 꼬리 뿌리 위치를 한 이미지당 최대 몇 번 (못 재면 파일을 다시 읽어 한 번 더)</summary>
+        public const int BaseTriesPerImage = 2;
+        /// <summary>12/23: 재생성본·tail-detach본의 꼬리-몸 틈을 한 이미지당 최대 몇 번 (못 재면 한 번 더). 기록만 하는 처음 이미지는 1번</summary>
+        public const int GapTriesPerImage = 2;
 
         /// <summary>막힌 job의 안내 문구 (꼬리 확인 못 함 / 꼬리 붙음)</summary>
         public static string BlockedMessageOf(DogCreationJob job) =>
@@ -119,8 +134,7 @@ namespace MyLittleAngel.Creation.Pipeline
             [StageNames.TailFix2] = (PipelinePhase.Preview, 94, 97, "꼬리 한 번 더 다시 만드는 중"),
             [StageNames.MultiImageTo3D] = (PipelinePhase.Build, 0, 55, "모양 만드는 중"),
             [StageNames.Remesh] = (PipelinePhase.Build, 55, 80, "다듬는 중"),
-            [StageNames.RigCheck] = (PipelinePhase.Build, 80, 83, "뼈대 넣는 중"),
-            [StageNames.Rig] = (PipelinePhase.Build, 83, 95, "뼈대 넣는 중"),
+            [StageNames.Rig] = (PipelinePhase.Build, 80, 95, "뼈대 넣는 중"),
         };
 
         readonly IMeshyClient client;
@@ -151,7 +165,6 @@ namespace MyLittleAngel.Creation.Pipeline
             StageNames.ImageToImage or StageNames.TailFix or StageNames.TailFix2 => MeshyDefaults.ImageToImageCost(job?.ImageModel ?? MeshyDefaults.ImageModel),
             StageNames.MultiImageTo3D => MeshyDefaults.MultiImageTo3DCost,
             StageNames.Remesh => MeshyDefaults.RemeshCost,
-            StageNames.RigCheck => MeshyDefaults.RigCheckCost,
             StageNames.Rig => MeshyDefaults.RigCost,
             _ => 0,
         };
@@ -172,7 +185,7 @@ namespace MyLittleAngel.Creation.Pipeline
         // 공개 API
         // =====================================================================
 
-        /// <summary>새 job: 잔액 확인(47, 꼬리 판단이 있으면 53, 두 단계면 59) → 사진 전처리 → image-to-image → (꼬리 판단·수정) → 확인 대기에서 반환</summary>
+        /// <summary>새 job: 잔액 확인(46, 꼬리 판단이 있으면 52, 두 단계면 58) → 사진 전처리 → image-to-image → (꼬리 판단·수정) → 확인 대기에서 반환</summary>
         /// <param name="shoulderHeightCm">보호자가 입력한 어깨 높이. 저장만 함 (height_meters 변환 계수 k는 아직 없음)</param>
         public async Task<DogCreationJob> StartAsync(IReadOnlyList<string> photoPaths, float heightMeters, CancellationToken ct = default,
             float? shoulderHeightCm = null)
@@ -314,7 +327,15 @@ namespace MyLittleAngel.Creation.Pipeline
             // ---- 확인 전: 리깅용 이미지 → 꼬리 판단·자동 수정 ----
             var i2i = await EnsureStage(job, ctx, StageNames.ImageToImage, ct);
             await DownloadPreviews(job, i2i, "", 60, 65, ct);
+            var confirmedImage = job.Confirmed ? job.BuildImageStage : null;
             await RunTailFlow(job, ctx, i2i, ct);
+            if (job.Confirmed && job.BuildImageStage != confirmedImage)
+            {
+                // 12/23: 확인받은 뒤에 이미지가 바뀜 (새 검사가 생기기 전에 만든 확인 대기 job에서 '괜찮아요' → 재생성, 예: b907) → 새 이미지로 다시 확인받음
+                Debug.Log($"[Pipeline] {job.DogId} 확인받은 이미지({confirmedImage})가 {job.BuildImageStage}로 바뀜 → 다시 확인 대기");
+                job.Confirmed = false;
+                ClearStages(job, BuildStages);
+            }
             if (!job.Confirmed || job.TailBlocked)
             {
                 // 꼬리가 막힌 job은 확인을 받았더라도 3D로 넘어가지 않음 (Block이 확인을 되돌림)
@@ -330,42 +351,28 @@ namespace MyLittleAngel.Creation.Pipeline
             // ---- 확인 후 ----
             await EnsureStage(job, ctx, StageNames.MultiImageTo3D, ct);
             var remesh = await EnsureStage(job, ctx, StageNames.Remesh, ct);
-            var check = await EnsureStage(job, ctx, StageNames.RigCheck, ct);
-            var co = check.Output;
-            job.Riggable = co?.Riggable;
-            job.RigReasons = co?.Reasons?.Select(r => r.Code).ToList();
-            Save(job);
-            Debug.Log($"[Pipeline] riggable={co?.Riggable} animation_type={co?.AnimationType} reasons=[{string.Join(", ", job.RigReasons ?? new List<string>())}]");
-
-            if (co?.Riggable != true)
-            {
-                // 리깅 5크레딧을 쓰지 않음. 리메시 GLB는 Blender 예비 경로용으로 보관
-                await DownloadRemesh(job, remesh, ct);
-                job.State = JobState.NotRiggable;
-                job.LastError = new JobError
-                {
-                    Kind = nameof(MeshyErrorKind.NotRiggable),
-                    Message = $"리깅 불가: reasons [{string.Join(", ", job.RigReasons ?? new List<string>())}]",
-                    Hint = "서 있고 다리가 떨어져 보이는 이미지로 다시 만들기 (remesh.glb는 보관됨)",
-                };
-                Save(job);
-                Report(PipelinePhase.Build, 83, StageNames.RigCheck, "리깅 불가");
-                return;
-            }
-            if (co.AnimationType != null && co.AnimationType != "quadruped")
-                Debug.LogWarning($"[Pipeline] animation_type이 {co.AnimationType}. 그래도 quadruped로 리깅 진행");
-
+            // 12/23: 리깅 확인 없이 바로 리깅. 예전 job에 남은 rig-check 기록은 보지 않음
             MeshyTask rig;
             try
             {
                 rig = await EnsureStage(job, ctx, StageNames.Rig, ct);
             }
-            catch (MeshyException e) when (e.Kind == MeshyErrorKind.PoseFailed)
+            catch (MeshyException e) when (e.Kind is MeshyErrorKind.TaskFailed or MeshyErrorKind.PoseFailed)
             {
-                // 422: 과금 없음. 리메시 GLB를 보관 (Blender 예비 경로)
-                try { await DownloadRemesh(job, remesh, ct); }
-                catch (DownloadException de) { Debug.LogWarning($"[Pipeline] remesh.glb 보관 실패: {de.Message}"); }
-                throw;
+                await KeepRigFailure(job, remesh, e, ct);
+                // Meshy 쪽 일시 오류(자동 재시도 1회 뒤에도 server_error 등)는 강아지 모습 탓이 아님 → Failed로 두어 이어하기로 리깅만 다시
+                if (e.Task?.IsRetryableFailure == true) throw;
+                job.State = JobState.NotRiggable;
+                job.LastError = new JobError
+                {
+                    Kind = nameof(MeshyErrorKind.NotRiggable),
+                    Message = $"리깅 실패: {job.RigFailure}",
+                    Hint = "리깅은 0크레딧 (실패는 환불). 네 다리로 서 있는 사진으로 다시 만들기 (remesh.glb는 보관됨)",
+                };
+                Save(job);
+                Debug.LogWarning($"[Pipeline] {job.DogId} {job.State}: {job.LastError}");
+                Report(PipelinePhase.Build, Weights[StageNames.Rig].hi, StageNames.Rig, "리깅 실패");
+                return;
             }
 
             Report(PipelinePhase.Build, 95, null, "받는 중");
@@ -377,6 +384,22 @@ namespace MyLittleAngel.Creation.Pipeline
             Save(job);
             Report(PipelinePhase.Build, 100, null, "완료");
             Debug.Log($"[Pipeline] {job.DogId} 완료: {job.ModelFile}");
+        }
+
+        /// <summary>리깅 실패(작업 FAILED 또는 POST 422, 둘 다 과금 없음)의 오류 코드·이유를 job.json에 남기고 리메시 GLB를 보관 (Blender 예비 경로)</summary>
+        async Task KeepRigFailure(DogCreationJob job, MeshyTask remesh, MeshyException e, CancellationToken ct)
+        {
+            job.RigFailure = new RigFailureRecord
+            {
+                TaskId = e.Task?.Id,
+                Type = e.ErrorType,
+                Code = e.ErrorCode,
+                Message = e.ServerMessage ?? e.Message,
+                Utc = DateTime.UtcNow.ToString("o"),
+            };
+            Save(job);
+            try { await DownloadRemesh(job, remesh, ct); }
+            catch (DownloadException de) { Debug.LogWarning($"[Pipeline] remesh.glb 보관 실패: {de.Message}"); }
         }
 
         // =====================================================================
@@ -394,6 +417,7 @@ namespace MyLittleAngel.Creation.Pipeline
             var set = job.ImageSet;
 
             var first = job.TailCheck(set, 1) ?? await CheckTail(job, set, 1, i2i.Id, ct);
+            MeasureTailGap(job, set, 1, i2i.Id, recordOnly: true); // 12/23: 처음 이미지는 기록만 (판정은 tc-v1 + 확인)
             if (first.Touching != true)
             {
                 if (first.Touching == null) Debug.LogWarning($"[Pipeline] {job.DogId} 꼬리 판단 실패 → 수정 없이 진행 ({first.Error})");
@@ -429,7 +453,7 @@ namespace MyLittleAngel.Creation.Pipeline
             job.TailFixUsed = true;
             Save(job);
 
-            // 재판단. 재생성본: 곧은 꼬리 검사 tc-v5 한 번 (12/22 밤). tail-detach본: tc-v1 + 확인 판단 (확인 판단기가 없으면 tc-v1만, 기록용)
+            // 재판단. 재생성본: 곧은 꼬리 검사 tc-v5 한 번 (12/22 밤) + 꼬리 뿌리 위치·틈 측정 (12/23). tail-detach본: tc-v1 + 확인 판단 + 틈 측정 (확인 판단기가 없으면 tc-v1만, 기록용)
             var (fail2, unchecked2, says2) = bothTouchingOriginal
                 ? await JudgeRegen(job, set, 2, fix.Id, ct)
                 : await JudgeDetach(job, set, 2, fix.Id, ct);
@@ -444,7 +468,7 @@ namespace MyLittleAngel.Creation.Pipeline
                 return;
             }
 
-            // ---- 12/22 저녁: 둘 다 닿음(재생성본은 tc-v5 실패) → 2번째 재생성 (사진 + TailRegen2PromptVersion) ----
+            // ---- 12/22 저녁: 실패(tail-detach본은 tc-v1·확인 둘 다 닿음 또는 틈 닿음, 재생성본은 tc-v5·뿌리 위치·틈 중 하나라도 실패) → 2번째 재생성 (사진 + TailRegen2PromptVersion) ----
             Debug.Log($"[Pipeline] {job.DogId} {route} 결과: {says2} → {MeshyDefaults.TailRegen2Version}로 한 번 더");
             if (job.Stage(StageNames.TailFix2).IsEmpty && job.TailFix2Attempts == 0 && job.InputPhotos().Length == 0)
             {
@@ -468,7 +492,7 @@ namespace MyLittleAngel.Creation.Pipeline
             job.TailFix2Used = true;
             Save(job);
 
-            // 2번째는 언제나 재생성본 → 곧은 꼬리 검사 (tc-v5)
+            // 2번째는 언제나 재생성본 → 곧은 꼬리 검사 (tc-v5) + 뿌리 위치·틈 측정
             var (fail3, unchecked3, says3) = await JudgeRegen(job, set, 3, fix2.Id, ct);
             if (unchecked3)
                 Block(job, $"{MeshyDefaults.TailRegen2Version} 결과 꼬리 확인을 못 함: {says3}", @unchecked: true);
@@ -478,12 +502,113 @@ namespace MyLittleAngel.Creation.Pipeline
                 Debug.Log($"[Pipeline] {job.DogId} {MeshyDefaults.TailRegen2Version} 결과: {says3} → 그 이미지로 진행");
         }
 
-        /// <summary>tail-detach본 재판단: tc-v1 + 확인 판단. 둘 다 닿음이면 실패</summary>
-        /// <summary>tail-detach본 재판단: tc-v1 + 확인 판단. 둘 다 닿음이면 실패 (판단 오류는 지금 규칙대로 막지 않음)</summary>
+        /// <summary>tail-detach본 판정 = tc-v1 + 확인 판단 + 꼬리-몸 틈 측정(코드, 12/23). AI가 둘 다 닿음이거나 틈이 닿음이면 실패.
+        /// tail-detach는 붙은 꼬리를 못 떼는 때가 있고 확인 판단이 또 안 닿음이라 하면 그대로 확인 화면까지 갔음 → 틈이 닿음이면 AI 답과 상관없이 재생성 (사용자 결정).
+        /// 틈을 못 재는 경우는 재생성본과 같음: 한 번 다시, 그래도 못 재면 unchecked → 막기</summary>
         async Task<(bool fail, bool unchecked_, string says)> JudgeDetach(DogCreationJob job, int set, int round, string imageTaskId, CancellationToken ct)
+        {
+            var (fail, notChecked, says) = await JudgeDetachByAi(job, set, round, imageTaskId, ct);
+            AddTailGap(job, set, round, imageTaskId, ref fail, ref notChecked, ref says);
+            return (fail || notChecked, notChecked && !fail, says);
+        }
+
+        /// <summary>tc-v1 + 확인 판단. 둘 다 닿음이면 실패 (판단 오류는 지금 규칙대로 막지 않음)</summary>
+        async Task<(bool fail, bool unchecked_, string says)> JudgeDetachByAi(DogCreationJob job, int set, int round, string imageTaskId, CancellationToken ct)
         {
             var (main, conf) = await Recheck(job, set, round, imageTaskId, ct);
             return (BothTouching(main, conf), false, $"tc-v1 {Says(main)}, 확인 {Says(conf)}");
+        }
+
+        /// <summary>12/23: 재생성본 판정 = 곧은 꼬리 검사(tc-v5) + 꼬리 뿌리 위치 측정(코드) + 꼬리-몸 틈 측정(코드). 하나라도 실패면 실패.
+        /// 실패가 없고 하나라도 확인을 못 했으면 unchecked → 호출한 쪽이 '괜찮아요'를 막음. 측정은 무료라 tc-v5가 실패해도 기록용으로 함</summary>
+        async Task<(bool fail, bool unchecked_, string says)> JudgeRegen(DogCreationJob job, int set, int round, string imageTaskId, CancellationToken ct)
+        {
+            var (aiFail, aiUnchecked, says) = await JudgeRegenByAi(job, set, round, imageTaskId, ct);
+            var fail = aiFail && !aiUnchecked;
+            var notChecked = aiUnchecked;
+
+            var tailBase = MeasureTailBase(job, set, round, imageTaskId);
+            if (tailBase != null)
+            {
+                says += ", 뿌리 위치 " + (tailBase.Percent is { } p
+                    ? $"{(tailBase.Pass == true ? "통과" : "실패")} ({p:0.0}%, 기준 {tailBase.FailPercent:0}%)"
+                    : $"{job.TailBaseCount(set, round)}번 모두 못 잼({tailBase.Error})");
+                fail |= tailBase.Pass == false;
+                notChecked |= tailBase.Pass == null;
+            }
+
+            AddTailGap(job, set, round, imageTaskId, ref fail, ref notChecked, ref says);
+            return (fail || notChecked, notChecked && !fail, says);
+        }
+
+        /// <summary>꼬리 처리본(재생성본, tail-detach본)의 틈을 재서 판정에 더함: 닿음이면 fail, 못 재면 notChecked. 측정기가 없으면 그대로</summary>
+        void AddTailGap(DogCreationJob job, int set, int round, string imageTaskId, ref bool fail, ref bool notChecked, ref string says)
+        {
+            var gap = MeasureTailGap(job, set, round, imageTaskId, recordOnly: false);
+            if (gap == null) return;
+            says += ", 틈 " + (gap.Touching is { } touching
+                ? $"{(touching ? "실패(닿음)" : "통과")} ({gap.Values})"
+                : $"{job.TailGapCount(set, round)}번 모두 못 잼({gap.Error})");
+            fail |= gap.Touching == true;
+            notChecked |= gap.Touching == null;
+        }
+
+        /// <summary>재생성본 옆모습에서 꼬리 뿌리 위치를 잼. 못 재면 한 번 다시 (이미지당 최대 BaseTriesPerImage번).
+        /// 기록이 있으면 다시 재지 않음 (이어하기. 나중에 기준값을 바꿔도 이미 판정한 이미지는 그때 기준 그대로).
+        /// null: 측정기 없음, 또는 측정이 생기기 전에 확인받고 3D로 넘어간 job (진행 중인 job을 새 규칙으로 막지 않게)</summary>
+        TailBaseRecord MeasureTailBase(DogCreationJob job, int set, int round, string imageTaskId)
+        {
+            if (!TwoStep || opt.TailBaseMeter == null) return null;
+            var rec = job.TailBase(set, round);
+            if (rec == null && job.Confirmed && !job.Stage(StageNames.MultiImageTo3D).IsEmpty) return null;
+            for (int tries = job.TailBaseCount(set, round); rec?.Pass == null && tries < BaseTriesPerImage; tries++)
+            {
+                var r = opt.TailBaseMeter.Measure(job.PreviewFiles());
+                rec = new TailBaseRecord
+                {
+                    ImageSet = set,
+                    Round = round,
+                    ImageTaskId = imageTaskId,
+                    Meter = opt.TailBaseMeter.Name,
+                    SideImage = r.SideImage,
+                    Percent = r.Percent,
+                    FailPercent = TailBaseSilhouette.FailPercent,
+                    Pass = r.Pass,
+                    Error = r.Error,
+                    Utc = DateTime.UtcNow.ToString("o"),
+                };
+                job.TailBaseChecks.Add(rec);
+                Save(job);
+                Debug.Log($"[Pipeline] {job.DogId} {rec}");
+            }
+            return rec;
+        }
+
+        /// <summary>옆모습에서 꼬리-몸 틈을 재서 job.json에 남김. 다시 재기·이어하기 규칙은 MeasureTailBase와 같음.
+        /// null: 측정기 없음, 또는 이 판정이 생기기 전에 확인받고 3D로 넘어간 job (기록이 없거나, 기록만 하던 때의 기록)</summary>
+        /// <param name="recordOnly">true: 처음 이미지. 한 번만 재고 못 재도 그대로 둠 (호출한 쪽이 결과를 쓰지 않음)</param>
+        TailGapRecord MeasureTailGap(DogCreationJob job, int set, int round, string imageTaskId, bool recordOnly)
+        {
+            if (!TwoStep || opt.TailGapMeter == null) return null;
+            var rec = job.TailGap(set, round);
+            if (rec?.RecordOnly != recordOnly && job.Confirmed && !job.Stage(StageNames.MultiImageTo3D).IsEmpty) return null;
+            for (int tries = job.TailGapCount(set, round); rec?.Touching == null && tries < (recordOnly ? 1 : GapTriesPerImage); tries++)
+            {
+                rec = new TailGapRecord
+                {
+                    ImageSet = set,
+                    Round = round,
+                    RecordOnly = recordOnly,
+                    ImageTaskId = imageTaskId,
+                    Meter = opt.TailGapMeter.Name,
+                    Utc = DateTime.UtcNow.ToString("o"),
+                };
+                rec.Set(opt.TailGapMeter.Measure(job.PreviewFiles()));
+                job.TailGapChecks.Add(rec);
+                Save(job);
+                Debug.Log($"[Pipeline] {job.DogId} {rec}");
+            }
+            return rec;
         }
 
         /// <summary>12/22 밤: 재생성본 재판단 = 곧은 꼬리 검사(tc-v5). 통과가 아니면 실패.
@@ -492,7 +617,7 @@ namespace MyLittleAngel.Creation.Pipeline
         /// 검사기가 없으면(가짜 점검의 예전 구성) tc-v1 + 확인 판단.
         /// 기록이 있으면 다시 하지 않음 (이어하기. 오류 기록만 있으면 남은 횟수만큼 다시). 이미 확인받고 3D로 넘어간 예전 job(12/22 밤 전, 재생성본을 tc-v1으로 본 job)은
         /// 새로 검사하지 않고 예전 기록으로 판단 (진행 중인 job을 다시 판단·과금하지 않게)</summary>
-        async Task<(bool fail, bool unchecked_, string says)> JudgeRegen(DogCreationJob job, int set, int round, string imageTaskId, CancellationToken ct)
+        async Task<(bool fail, bool unchecked_, string says)> JudgeRegenByAi(DogCreationJob job, int set, int round, string imageTaskId, CancellationToken ct)
         {
             if (UseStraight)
             {
@@ -512,7 +637,7 @@ namespace MyLittleAngel.Creation.Pipeline
                 }
                 Debug.Log($"[Pipeline] {job.DogId} 세트 {set} {round}차: 예전 규칙으로 확인받고 3D 진행 중 → 곧은 꼬리 검사 안 하고 예전 기록으로");
             }
-            return await JudgeDetach(job, set, round, imageTaskId, ct);
+            return await JudgeDetachByAi(job, set, round, imageTaskId, ct);
         }
 
         static string SaysStraight(TailCheckRecord r) =>
@@ -549,7 +674,7 @@ namespace MyLittleAngel.Creation.Pipeline
                 ClearStages(job, BuildStages);
             }
             Save(job);
-            Debug.LogWarning($"[Pipeline] {job.DogId} 꼬리가 몸에 붙어 있음 → 3D로 넘어가지 않음 ('괜찮아요' 막음): {why}");
+            Debug.LogWarning($"[Pipeline] {job.DogId} 꼬리 문제가 남음 → 3D로 넘어가지 않음 ('괜찮아요' 막음): {why}");
         }
 
         void SetRoute(DogCreationJob job, string route)
@@ -851,7 +976,6 @@ namespace MyLittleAngel.Creation.Pipeline
         static bool TypeMatches(string stage, string type) => stage switch
         {
             StageNames.TailFix or StageNames.TailFix2 => type == StageNames.ImageToImage,
-            StageNames.RigCheck => type is "rig-check" or "rigging-check" or "rigging/check",
             StageNames.Rig => type is "rig" or "rigging",
             _ => type == stage,
         };
@@ -1006,8 +1130,6 @@ namespace MyLittleAngel.Creation.Pipeline
                     return new MultiImageTo3DRequest { InputTaskId = RequireTaskId(job, job.BuildImageStage) };
                 case StageNames.Remesh:
                     return new RemeshRequest { InputTaskId = RequireTaskId(job, StageNames.MultiImageTo3D) };
-                case StageNames.RigCheck:
-                    return new RigCheckRequest { InputTaskId = RequireTaskId(job, StageNames.Remesh) };
                 case StageNames.Rig:
                     return new RigRequest { InputTaskId = RequireTaskId(job, StageNames.Remesh), HeightMeters = job.HeightMeters };
                 default:
@@ -1023,7 +1145,6 @@ namespace MyLittleAngel.Creation.Pipeline
             StageNames.ImageToImage or StageNames.TailFix or StageNames.TailFix2 => client.CreateImageToImage((ImageToImageRequest)body, ct),
             StageNames.MultiImageTo3D => client.CreateMultiImageTo3D((MultiImageTo3DRequest)body, ct),
             StageNames.Remesh => client.CreateRemesh((RemeshRequest)body, ct),
-            StageNames.RigCheck => client.CreateRigCheck((RigCheckRequest)body, ct),
             StageNames.Rig => client.CreateRig((RigRequest)body, ct),
             _ => throw new ArgumentException(name),
         };
@@ -1045,11 +1166,14 @@ namespace MyLittleAngel.Creation.Pipeline
                     job.TailFix2Used = false;
                     // tailBlocked는 새 이미지를 요청할 때 풂 (CreateAndPoll). 그 전까지는 '괜찮아요'를 계속 막음
                 }
-                if (s == StageNames.RigCheck)
+                if (s == StageNames.Remesh)
                 {
+                    // 예전 job(12/23 전)의 리깅 확인 기록: 입력이던 리메시를 비우므로 함께 지움
+                    job.Stages.Remove(StageNames.RigCheck);
                     job.Riggable = null;
                     job.RigReasons = null;
                 }
+                if (s == StageNames.Rig) job.RigFailure = null;
             }
         }
 

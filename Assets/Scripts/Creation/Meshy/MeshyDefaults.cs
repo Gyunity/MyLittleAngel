@@ -230,7 +230,7 @@ namespace MyLittleAngel.Creation.Meshy
         // 1번째 처리(tail-detach 또는 재생성) 뒤 재판단을 tc-v1 + 확인 판단 둘 다. 둘 다 닿음이면 TailRegen2PromptVersion으로 한 번 더 재생성.
         // 2번째 뒤에도 둘 다 닿음이면 확인 화면에서 '괜찮아요'를 막음 (다시 만들기·사진 바꾸기만). 하나라도 안 닿음이면 진행.
         // 12/22 밤: 재생성본(1번째 재생성, 2번째 재생성)의 재판단은 tc-v1 + 확인 대신 곧은 꼬리 검사 tc-v5 한 번. 통과가 아니면 다음 재생성 또는 막기.
-        //   tail-detach본의 재판단은 그대로 tc-v1 + 확인.
+        //   tail-detach본의 재판단은 그대로 tc-v1 + 확인 (12/23부터 코드 틈 측정도: 닿음이면 재생성).
 
         /// <summary>2번째 꼬리 재생성에 쓰는 R2 프롬프트 버전 (12/22 밤 v3h2 → v3i5: 1번째와 같은 프롬프트로 한 번 더)</summary>
         public const string TailRegen2PromptVersion = "v3i5";
@@ -294,10 +294,10 @@ namespace MyLittleAngel.Creation.Meshy
         public static int ImageToImageCost(string model) => ImageModelCost.TryGetValue(model ?? "", out var c) ? c : 12; // GPT Image 계열 12
         public const int MultiImageTo3DCost = 30;
         public const int RemeshCost = 5;
-        public const int RigCheckCost = 1;
+        public const int RigCheckCost = 1; // 디버그 창 단계별 탭의 시험 버튼만 (12/23부터 파이프라인은 리깅 확인을 안 함)
         public const int RigCost = 5;
-        public static int R2TotalCost => ImageToImageCost(ImageModel) + MultiImageTo3DCost + RemeshCost + RigCheckCost + RigCost; // 47
-        /// <summary>꼬리 처리가 최대로 일어날 때 (47 + 2 × 6 = 59, 예전 방식이면 53). 꼬리 처리 1번 = image-to-image 1회</summary>
+        public static int R2TotalCost => ImageToImageCost(ImageModel) + MultiImageTo3DCost + RemeshCost + RigCost; // 46
+        /// <summary>꼬리 처리가 최대로 일어날 때 (46 + 2 × 6 = 58, 예전 방식이면 52). 꼬리 처리 1번 = image-to-image 1회</summary>
         public static int R2MaxCost => R2TotalCost + TailFixRounds * ImageToImageCost(ImageModel);
 
         // 폴링·타임아웃·재시도

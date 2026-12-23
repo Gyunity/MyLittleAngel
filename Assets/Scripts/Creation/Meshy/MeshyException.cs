@@ -15,7 +15,7 @@ namespace MyLittleAngel.Creation.Meshy
         BadRequest,   // 400 등 기타 4xx
         PoseFailed,   // 422: 리깅 포즈 추정 실패 (과금 없음)
         TaskFailed,   // 작업 status=FAILED
-        NotRiggable,  // rig check riggable=false
+        NotRiggable,  // 리깅 실패로 멈춘 job의 lastError (이유는 job.json rigFailure)
         Expired,      // 404 또는 expires_at 지남
         Canceled,     // 작업 CANCELED 또는 사용자가 취소
     }
@@ -61,7 +61,7 @@ namespace MyLittleAngel.Creation.Meshy
             MeshyErrorKind.Server => "Meshy 서버 오류: 잠시 후 다시 시도",
             MeshyErrorKind.PoseFailed => "뼈대 넣기 실패 (포즈 추정 실패, 과금 없음)",
             MeshyErrorKind.TaskFailed => Task?.IsRetryableFailure == true ? "일시적 실패: 같은 요청으로 1회 다시 시도 가능" : "작업 실패: 입력(사진) 확인",
-            MeshyErrorKind.NotRiggable => "리깅 불가: reasons 확인",
+            MeshyErrorKind.NotRiggable => "리깅 실패: job.json rigFailure 확인",
             MeshyErrorKind.Expired => "작업 또는 결과가 만료됨: 앞 단계부터 다시",
             MeshyErrorKind.Canceled => "취소됨",
             _ => "요청 내용 확인",

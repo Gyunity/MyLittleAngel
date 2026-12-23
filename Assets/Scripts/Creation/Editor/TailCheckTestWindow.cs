@@ -3,6 +3,10 @@
 // 유료 호출: '실행' → "N세트, 예상 비용 약 $X" 확인 창에서 '호출'을 눌러야만 요청함. 창을 열거나 목록을 읽는 것은 무료.
 // 결과: Logs/tail-check/{시각}_{모델}_{프롬프트}.csv, .md
 // 정답 고르기(무료): 세트마다 [닿음] [안 닿음] [비우기] → 정답표 answer 칸에 바로 저장. 썸네일을 누르면 창 위쪽에 크게 보기 (←/→ 이전·다음)
+// 12/23: tc-v5와 시험용 tc-v5s(질문 3만 다름)는 판단 모델을 Haiku 5.5 / Sonnet 5.5 중에 고름 (다른 프롬프트와 파이프라인은 Haiku). 확인 창에 모델별 예상 비용
+// 12/23: 곧은 꼬리 검사를 고르면 세트마다 꼬리 뿌리 위치 측정값(%, 코드, 무료)을 보여 주고 결과 파일에도 적음. AI 정확도 집계에는 넣지 않음
+// 12/23: 세트마다 꼬리-몸 틈 코드 판정(닿음/안 닿음)과 측정값을 보여 주고(무료, 창이 열려 있는 동안 하나씩 잼) 결과 파일에도 적음.
+//   닿음 정답표일 때는 정답과 비교한 줄도 보임 (AI를 부르지 않아도 됨). 새 이미지가 쌓이면 여기서 코드 판정을 다시 비교
 // 12/22 밤: 판단 프롬프트로 곧은 꼬리 검사(tc-v5)를 고르면 정답이 [실패] [통과]로 바뀌고 Docs/tail-straight-answers.csv를 씀
 using System;
 using System.Collections.Generic;
@@ -87,6 +91,61 @@ namespace MyLittleAngel.Creation.EditorTools
         string lastResultFile;
         Row viewing;  // 크게 보기 중인 세트 (null이면 닫힘)
         string promptVersion = ClaudeTailContactChecker.DefaultPromptVersion;
+        string straightModel = ClaudeTailContactChecker.DefaultModel; // tc-v5에서 고른 모델
+        /// <summary>실제로 쓸 모델: 곧은 꼬리 검사(tc-v5, tc-v5s)만 고른 모델, 나머지는 기본 모델</summary>
+        string ModelNow => ClaudeTailContactChecker.IsStraightCheck(promptVersion) && Array.IndexOf(ClaudeTailContactChecker.Models, straightModel) >= 0
+            ? straightModel : ClaudeTailContactChecker.DefaultModel;
+
+        // 꼬리 뿌리 위치 측정값 (세트 이름 → 결과). 처음 보일 때 한 번 재고 '정답표 다시 읽기'에서 비움
+        static readonly SilhouetteTailBaseMeter tailBaseMeter = new();
+        static readonly Dictionary<string, TailBaseResult> tailBase = new();
+
+        static TailBaseResult TailBaseOf(Row r)
+        {
+            if (!tailBase.TryGetValue(r.Set, out var b)) tailBase[r.Set] = b = tailBaseMeter.Measure(r.Images.Select(Resolve).ToList());
+            return b;
+        }
+
+        // 꼬리-몸 틈 코드 판정 (세트 이름 → 결과). 모든 세트에 보이므로 창이 멈추지 않게 Update에서 하나씩 잼
+        static readonly SilhouetteTailGapMeter tailGapMeter = new();
+        static readonly Dictionary<string, TailGapResult> tailGap = new();
+
+        static TailGapResult TailGapOf(Row r)
+        {
+            if (!tailGap.TryGetValue(r.Set, out var g)) tailGap[r.Set] = g = tailGapMeter.Measure(r.Images.Select(Resolve).ToList());
+            return g;
+        }
+
+        void Update()
+        {
+            var next = rows.FirstOrDefault(r => r.Found && !tailGap.ContainsKey(r.Set));
+            if (next == null) return;
+            TailGapOf(next);
+            Repaint();
+        }
+
+        /// <summary>예: "틈(코드): 안 닿음 (좁은 구간 0.0%, …) → 정답과 맞음". 곧은 꼬리 정답은 기준이 달라(앞모습·뿌리 위치도 봄) 비교하지 않음</summary>
+        static string TailGapLine(Row r)
+        {
+            if (!tailGap.TryGetValue(r.Set, out var g)) return r.Found ? "틈(코드): 재는 중…" : "틈(코드): 이미지 없음";
+            var vs = straightMode || g.Touching == null || !r.Answer.HasValue ? "" : g.Touching == r.Answer ? " → 정답과 맞음" : " → 정답과 다름";
+            return $"틈(코드): {g}{vs}";
+        }
+
+        /// <summary>닿음 정답이 있는 세트에서 코드 판정이 얼마나 맞는지 (AI 결과와 따로)</summary>
+        string TailGapSummary()
+        {
+            var answered = rows.Where(r => r.Found && r.Answer.HasValue).ToList();
+            var done = answered.Where(r => tailGap.ContainsKey(r.Set)).Select(r => (r, touching: tailGap[r.Set].Touching)).ToList();
+            var miss = done.Where(x => x.r.Answer == true && x.touching == false).Select(x => x.r.Set).ToList();
+            var alarm = done.Where(x => x.r.Answer == false && x.touching == true).Select(x => x.r.Set).ToList();
+            int failed = done.Count(x => x.touching == null);
+            return $"틈 코드 판정(무료): 정답 있는 {answered.Count}세트 중 {done.Count - failed - miss.Count - alarm.Count} 맞음 · " +
+                   $"놓침 {miss.Count}{Names(miss)} · 헛경보 {alarm.Count}{Names(alarm)} · 못 잼 {failed}" +
+                   (done.Count < answered.Count ? $" (재는 중 {done.Count}/{answered.Count})" : "");
+
+            static string Names(List<string> sets) => sets.Count == 0 ? "" : $" ({string.Join(", ", sets)})";
+        }
 
         [MenuItem("Tools/Tail Check Test")]
         static void Open() => GetWindow<TailCheckTestWindow>("Tail Check Test").Reload();
@@ -108,6 +167,8 @@ namespace MyLittleAngel.Creation.EditorTools
             var viewingSet = viewing?.Set;
             FlushMemo();      // 다시 읽기 전에 바뀐 메모 저장
             memoSet = null;   // 다시 읽은 trial.json에서 메모를 새로 읽게
+            tailBase.Clear();
+            tailGap.Clear();
             rows.Clear();
             foreach (var r in ReadCsv(AnswersPath)) { r.InCsv = true; rows.Add(r); }
             foreach (var s in ScanSets())
@@ -158,7 +219,7 @@ namespace MyLittleAngel.Creation.EditorTools
             status = $"{rows.Count}세트 (정답표 {rows.Count(r => r.InCsv)}, 정답 비어 있음 {noAnswer}, 정답표에 없음 {rows.Count(r => !r.InCsv)})";
         }
 
-        /// <summary>persistentDataPath/dogs/{id}/preview/의 view_n 이미지. 꼬리 자동 수정본(fix_view_n)이 있으면 {id}/fix 세트로 따로.
+        /// <summary>persistentDataPath/dogs/{id}/preview/의 view_n 이미지. 꼬리 자동 처리본(fix_view_n)은 {id}/fix, 2번째 재생성본(fix2_view_n)은 {id}/fix2 세트로 따로.
         /// job.json의 previewImages는 보여 줄 쪽만 적으므로 폴더를 직접 봄</summary>
         static IEnumerable<Row> ScanSets()
         {
@@ -168,12 +229,14 @@ namespace MyLittleAngel.Creation.EditorTools
                 var jobPath = Path.Combine(dir, "job.json");
                 var previewDir = Path.Combine(dir, "preview");
                 if (!File.Exists(jobPath) || !Directory.Exists(previewDir)) continue;
-                string version = "", fixVersion = MeshyDefaults.TailFurFixVersion; // tailFixPrompt가 없는 예전 job은 tail-fur-fix
+                string version = "", fixVersion = MeshyDefaults.TailFurFixVersion, // tailFixPrompt가 없는 예전 job은 tail-fur-fix
+                    fix2Version = MeshyDefaults.TailRegen2Version;
                 try
                 {
                     var jo = JObject.Parse(File.ReadAllText(jobPath));
                     version = (string)jo["promptVersion"] ?? "";
                     fixVersion = (string)jo["tailFixPrompt"] ?? fixVersion;
+                    fix2Version = (string)jo["tailFix2Prompt"] ?? fix2Version;
                 }
                 catch { /* 버전 모름 */ }
                 var id = Path.GetFileName(dir);
@@ -183,10 +246,13 @@ namespace MyLittleAngel.Creation.EditorTools
                 var fixPrefix = DogCreationPipeline.FixPreviewPrefix;
                 var orig = files.Where(n => n.StartsWith("view_")).ToList();
                 var fix = files.Where(n => n.StartsWith(fixPrefix + "view_")).ToList();
+                var fix2 = files.Where(n => n.StartsWith(DogCreationPipeline.Fix2PreviewPrefix + "view_")).ToList();
                 if (orig.Count > 0)
                     yield return new Row { Set = id, Prompt = version, Images = orig.Select(n => $"dogs/{id}/preview/{n}").ToList() };
                 if (fix.Count > 0)
                     yield return new Row { Set = id + "/fix", Prompt = version + "+" + fixVersion, Images = fix.Select(n => $"dogs/{id}/preview/{n}").ToList() };
+                if (fix2.Count > 0)
+                    yield return new Row { Set = id + "/fix2", Prompt = version + "+" + fix2Version, Images = fix2.Select(n => $"dogs/{id}/preview/{n}").ToList() };
             }
             // Meshy Debug 단계별 탭에서 저장한 시험 세트 (persistentDataPath/trials)
             foreach (var t in TailTrials.All())
@@ -232,6 +298,7 @@ namespace MyLittleAngel.Creation.EditorTools
             };
         }
 
+        static string GapLabel(TailGapResult g) => g.Touching is { } t ? (t ? "닿음" : "안 닿음") : g.Error;
         static string AnswerLabel(bool? v) => v == null ? "-" : straightMode ? (v.Value ? "실패" : "통과") : v.Value ? "닿음" : "안 닿음";
         static string Dash(string s) => string.IsNullOrEmpty(s) ? "-" : s;
 
@@ -239,12 +306,16 @@ namespace MyLittleAngel.Creation.EditorTools
 
         void OnGUI()
         {
+            var price = ClaudeTailContactChecker.UsdPerMTok(ModelNow);
             EditorGUILayout.HelpBox(
-                $"모델 {ClaudeTailContactChecker.Model} · 프롬프트 {promptVersion} · " +
-                $"입력 ${ClaudeTailContactChecker.InputUsdPerMTok}/1M, 출력 ${ClaudeTailContactChecker.OutputUsdPerMTok}/1M\n" +
+                $"모델 {ModelNow} · 프롬프트 {promptVersion} · " +
+                $"입력 ${price.Input:0.00}/1M, 출력 ${price.Output:0.00}/1M\n" +
                 (straightMode
-                    ? "곧은 꼬리 검사: 정답표 Docs/tail-straight-answers.csv (answer 칸에 통과 / 실패. 실패 = 앞모습에 꼬리가 보이거나 옆모습에서 몸에 닿음)\n"
-                    : "정답표: Docs/tail-check-answers.csv (answer 칸에 닿음 / 안 닿음)\n") + $"이미지: {DogsDir}\n" +
+                    ? "곧은 꼬리 검사: 정답표 Docs/tail-straight-answers.csv (answer 칸에 통과 / 실패. 실패 = 앞모습에 꼬리가 보이거나 옆모습에서 몸에 닿음)\n" +
+                      $"뿌리 위치(코드, 무료): 몸 길이의 {TailBaseSilhouette.FailPercent:0}% 이상이면 실패. 파이프라인은 AI 판단과 함께 봄. 아래 정확도는 AI만\n"
+                    : "정답표: Docs/tail-check-answers.csv (answer 칸에 닿음 / 안 닿음)\n") +
+                $"틈(코드, 무료): 틈이 몸 높이의 {TailGapSilhouette.GapLimit:0}%보다 좁은 구간이 몸 길이의 {TailGapSilhouette.NarrowLimit:0}% 이상, 또는 처져 붙은 높이가 {TailGapSilhouette.HangLimit:0}% 이상이면 닿음 (★ = 기준에 걸린 값)\n" +
+                $"이미지: {DogsDir}\n" +
                 "'실행'은 유료 호출입니다. 확인 창에서 '호출'을 눌러야만 요청합니다.", MessageType.Info);
 
             bool keyOk = ClaudeTailContactChecker.TryGetKey(out _, out var keyError);
@@ -285,6 +356,13 @@ namespace MyLittleAngel.Creation.EditorTools
                     foreach (var r in rows) r.Runs.Clear();
                     UpdateStatus();
                 }
+                var models = ClaudeTailContactChecker.Models;
+                var modelLabels = models.Select(m => ClaudeTailContactChecker.ModelLabel(m) + (m == ClaudeTailContactChecker.DefaultModel ? " (파이프라인 기본값)" : "")).ToArray();
+                using (new EditorGUI.DisabledScope(!straight)) // 곧은 꼬리 검사만 고를 수 있음
+                {
+                    int mi = EditorGUILayout.Popup("판단 모델", Mathf.Max(0, Array.IndexOf(models, ModelNow)), modelLabels);
+                    if (straight) straightModel = models[mi];
+                }
                 var desc = ClaudeTailContactChecker.Describe(promptVersion);
                 if (ClaudeTailContactChecker.UsesSideLabel(promptVersion)) desc += ". 가로가 제일 넓은 이미지에 side view 이름표";
                 EditorGUILayout.LabelField(desc, EditorStyles.wordWrappedMiniLabel);
@@ -304,6 +382,7 @@ namespace MyLittleAngel.Creation.EditorTools
             }
 
             if (!string.IsNullOrEmpty(status)) EditorGUILayout.LabelField(status, EditorStyles.wordWrappedLabel);
+            if (!straightMode) EditorGUILayout.LabelField(TailGapSummary(), EditorStyles.wordWrappedLabel);
             DrawSummary();
             DrawViewer();
 
@@ -398,6 +477,9 @@ namespace MyLittleAngel.Creation.EditorTools
                                 : $"재생성 이미지 {Dash(t.VerdictTouching)}";
                             GUILayout.Label($"시험 세트 ({(t.IsEdit ? "고치기" : "재생성")}, 원본 {t.SourceJob}) · 내 판정: {v} · 썸네일을 누르면 원본과 나란히 보고 판정", EditorStyles.wordWrappedMiniLabel);
                         }
+                        if (straightMode && r.Found && (r.HasResult || !string.IsNullOrEmpty(r.StraightText)))
+                            GUILayout.Label($"뿌리 위치(코드): {TailBaseOf(r)}", EditorStyles.wordWrappedMiniLabel);
+                        if (r.Found) GUILayout.Label(TailGapLine(r), EditorStyles.wordWrappedMiniLabel);
                         if (r.HasResult)
                         {
                             GUILayout.Label($"AI: {r.TouchSummary} → {r.Verdict}", EditorStyles.boldLabel);
@@ -671,6 +753,8 @@ namespace MyLittleAngel.Creation.EditorTools
                 if (viewing.Trial != null) TrialVerdicts(viewing);
                 AnswerButtons(viewing, 26);
                 if (!string.IsNullOrEmpty(viewing.NoteNow)) GUILayout.Label($"메모: {viewing.NoteNow}", EditorStyles.wordWrappedLabel);
+                if (straightMode) GUILayout.Label($"뿌리 위치(코드): {TailBaseOf(viewing)}", EditorStyles.wordWrappedLabel);
+                GUILayout.Label(TailGapLine(viewing), EditorStyles.wordWrappedLabel);
                 if (viewing.HasResult)
                 {
                     GUILayout.Label($"AI: {viewing.TouchSummary} → {viewing.Verdict}", EditorStyles.boldLabel);
@@ -826,18 +910,23 @@ namespace MyLittleAngel.Creation.EditorTools
         async void Run(List<Row> picked, int runs)
         {
             var version = promptVersion;
+            var model = ModelNow;
             // 예상 비용 (호출 없음)
-            double est = 0;
             long estIn = 0, estOut = 0;
             foreach (var r in picked)
             {
-                est += ClaudeTailContactChecker.EstimateCost(r.Images.Select(Resolve).ToList(), out var i, out var o, version);
+                ClaudeTailContactChecker.EstimateCost(r.Images.Select(Resolve).ToList(), out var i, out var o, version, model);
                 estIn += i;
                 estOut += o;
             }
-            est *= runs;
             estIn *= runs;
             estOut *= runs;
+            double est = ClaudeTailContactChecker.Cost(model, estIn, estOut);
+            // 고를 수 있는 모델별 예상 비용 (같은 토큰 수로 계산. 지금 고른 모델에 ▶)
+            var costLines = ClaudeTailContactChecker.IsStraightCheck(version)
+                ? "모델별 예상 비용 (같은 토큰 수 가정):\n" + string.Concat(ClaudeTailContactChecker.Models.Select(m =>
+                    $"{(m == model ? "▶ " : "    ")}{ClaudeTailContactChecker.ModelLabel(m)}: 약 ${ClaudeTailContactChecker.Cost(m, estIn, estOut):0.000}{(m == model ? " (이번 실행)" : "")}\n")) + "\n"
+                : "";
             int calls = picked.Count * runs;
             var sideNote = "";
             if (ClaudeTailContactChecker.UsesSideLabel(version))
@@ -847,8 +936,8 @@ namespace MyLittleAngel.Creation.EditorTools
                     ? "옆 이미지 이름표: 모든 세트에 붙임.\n"
                     : $"옆 이미지 이름표: {noSide.Count}세트는 구분이 안 돼 이름표 없이 보냄 ({string.Join(", ", noSide)}).\n";
             }
-            var msg = (runs > 1 ? $"{picked.Count}세트 × {runs}회 = {calls}호출" : $"{picked.Count}세트") + $", 예상 비용 약 ${est:0.000}\n\n" +
-                      $"모델 {ClaudeTailContactChecker.Model}, 프롬프트 {version}, 세트마다 회차당 1회 호출 (자동 재시도 없음).\n" + sideNote +
+            var msg = (runs > 1 ? $"{picked.Count}세트 × {runs}회 = {calls}호출" : $"{picked.Count}세트") + $", 예상 비용 약 ${est:0.000}\n\n" + costLines +
+                      $"모델 {model}, 프롬프트 {version}, 세트마다 회차당 1회 호출 (자동 재시도 없음).\n" + sideNote +
                       $"예상 토큰: 입력 약 {estIn:N0} (이미지 ⌈w/28⌉×⌈h/28⌉ + 텍스트 {ClaudeTailContactChecker.EstTextTokensOf(version)}/회), " +
                       $"출력 약 {estOut:N0} ({ClaudeTailContactChecker.EstOutputTokensOf(version)}/회).\n" +
                       "실제 비용은 응답의 usage로 결과에 적습니다.";
@@ -856,7 +945,7 @@ namespace MyLittleAngel.Creation.EditorTools
 
             running = true;
             cts = new CancellationTokenSource();
-            var checker = new ClaudeTailContactChecker(version);
+            var checker = new ClaudeTailContactChecker(version, model);
             var started = DateTime.Now;
             foreach (var r in rows) r.Runs.Clear();
             lastRuns = runs;
@@ -900,7 +989,7 @@ namespace MyLittleAngel.Creation.EditorTools
                 var done = rows.Where(r => r.HasResult).ToList();
                 if (done.Count > 0)
                 {
-                    lastResultFile = SaveResults(done, started, version, runs, picked.Count);
+                    lastResultFile = SaveResults(done, started, version, model, runs, picked.Count);
                     status = $"끝. 결과 저장: {lastResultFile}";
                     Debug.Log($"[TailCheck] 결과 저장: {lastResultFile}");
                 }
@@ -981,21 +1070,24 @@ namespace MyLittleAngel.Creation.EditorTools
 
         /// <summary>결과 저장. CSV는 회차마다 한 줄 (run 열), tc-v4 관찰 칸과 답 원문(raw)도 남김.
         /// md는 회차별 놓침·헛경보, 평균·최악, 세트별 "닿음 k/N". 반복이면 파일 이름 끝에 _xN</summary>
-        static string SaveResults(List<Row> done, DateTime started, string version, int runs, int pickedCount)
+        static string SaveResults(List<Row> done, DateTime started, string version, string model, int runs, int pickedCount)
         {
             Directory.CreateDirectory(ResultsDir);
-            var name = $"{started:yyyyMMdd-HHmmss}_{ClaudeTailContactChecker.Model}_{version}" + (runs > 1 ? $"_x{runs}" : "");
+            var name = $"{started:yyyyMMdd-HHmmss}_{model}_{version}" + (runs > 1 ? $"_x{runs}" : "");
             var csvPath = Path.Combine(ResultsDir, name + ".csv");
             var mdPath = Path.Combine(ResultsDir, name + ".md");
             var inv = System.Globalization.CultureInfo.InvariantCulture;
 
             var csv = new StringBuilder();
-            csv.AppendLine("set,dog,prompt,answer,run,ai,correct,tail_tip,below_tip,front_tail_visible,tail_touching_body,tail_base_misplaced,front_note,base_note,side_note,reason,error,input_tokens,output_tokens,cost_usd,seconds,raw");
+            csv.AppendLine("set,dog,prompt,answer,run,ai,correct,tail_tip,below_tip,front_tail_visible,tail_touching_body,tail_base_misplaced,front_note,base_note,side_note,reason,error,input_tokens,output_tokens,cost_usd,seconds,tail_base_pct,tail_base_limit,tail_base,tail_gap,tail_gap_narrow_pct,tail_gap_min_px,tail_gap_limit_px,tail_gap_root_pct,tail_gap_root_share_pct,tail_gap_hang_pct,raw");
             foreach (var pair in done.SelectMany(row => row.Runs.Select(rr => (row, rr))).OrderBy(t => t.rr.Run))
             {
                 var r = pair.row;
                 var res = pair.rr;
                 var o = res.Outcome;
+                var tb = straightMode ? TailBaseOf(r) : null;
+                var tg = TailGapOf(r);
+                var gv = tg.Value;
                 csv.AppendLine(string.Join(",", new[]
                 {
                     r.Set, r.Dog, r.Prompt, AnswerLabel(r.Answer), res.Run.ToString(), res.Ai.HasValue ? AnswerLabel(res.Ai) : "",
@@ -1007,6 +1099,10 @@ namespace MyLittleAngel.Creation.EditorTools
                     o?.InputTokens.ToString() ?? "", o?.OutputTokens.ToString() ?? "",
                     o != null ? o.CostUsd.ToString("0.000000", inv) : "",
                     o != null ? o.Seconds.ToString("0.0", inv) : "",
+                    tb?.Percent?.ToString("0.0", inv) ?? "", tb != null ? TailBaseSilhouette.FailPercent.ToString("0", inv) : "",
+                    tb == null ? "" : tb.Pass is { } tbPass ? (tbPass ? "통과" : "실패") : tb.Error,
+                    GapLabel(tg), gv?.Narrow.ToString("0.00", inv) ?? "", gv?.MinGapPx?.ToString() ?? "", gv?.GapLimitPx.ToString("0.0", inv) ?? "",
+                    gv?.Root.ToString("0.0", inv) ?? "", gv?.RootShare.ToString("0", inv) ?? "", gv?.Hang?.ToString("0.0", inv) ?? "",
                     o?.RawText,
                 }.Select(Csv)));
             }
@@ -1017,10 +1113,12 @@ namespace MyLittleAngel.Creation.EditorTools
             var md = new StringBuilder();
             md.AppendLine($"# 꼬리 판단 시험 {started:yyyy-MM-dd HH:mm}");
             md.AppendLine();
-            md.AppendLine($"- 모델 `{ClaudeTailContactChecker.Model}`, effort {ClaudeTailContactChecker.Effort}, 프롬프트 {version} (원문 Docs/day6-plan.md)");
+            md.AppendLine($"- 모델 `{model}`, effort {ClaudeTailContactChecker.Effort}, 프롬프트 {version} (원문 Docs/day6-plan.md)");
             md.AppendLine($"- 회차 {stats.Count}/{runs}, 세트 {pickedCount}" +
                           (stats.Any(s => s.Sets < pickedCount) ? $" (중간에 멈춘 회차: {string.Join(", ", stats.Where(s => s.Sets < pickedCount).Select(s => $"{s.Run}회 {s.Sets}세트"))})" : ""));
             if (straightMode) md.AppendLine("- 곧은 꼬리 검사: 정답표 Docs/tail-straight-answers.csv (통과 / 실패)");
+            if (straightMode) md.AppendLine($"- 뿌리 위치: 코드로 잰 값 (몸 길이의 {TailBaseSilhouette.FailPercent:0}% 이상 실패). 아래 놓침·헛경보·정확도는 AI만");
+            md.AppendLine($"- 틈: 코드로 잰 꼬리-몸 틈의 닿음 판정 (틈 폭 {TailGapSilhouette.GapLimit:0}%, 좁은 구간 {TailGapSilhouette.NarrowLimit:0}%, 처짐 {TailGapSilhouette.HangLimit:0}%). 아래 놓침·헛경보·정확도에는 넣지 않음");
             md.AppendLine($"- 놓침({AnswerLabel(true)}인데 {AnswerLabel(false)}) {Spread(stats.Select(s => s.Miss))}");
             md.AppendLine($"- 헛경보({AnswerLabel(false)}인데 {AnswerLabel(true)}) {Spread(stats.Select(s => s.FalseAlarm))}");
             md.AppendLine($"- 정확도(맞은 수) {(stats.Count == 1 ? stats[0].Accuracy : Spread(stats.Select(s => s.Ok)))}, 오류 {stats.Sum(s => s.Errors)}");
@@ -1034,13 +1132,15 @@ namespace MyLittleAngel.Creation.EditorTools
                 md.AppendLine();
             }
             // 닿음 세트를 맨 위에 (놓침 확인용)
-            md.AppendLine("| 세트 | 강아지 | 프롬프트 | 정답 | AI | 판정 | 이유 (회차별) |");
-            md.AppendLine("|---|---|---|---|---|---|---|");
+            md.AppendLine("| 세트 | 강아지 | 프롬프트 | 정답 | AI | 판정 |" + (straightMode ? " 뿌리 위치 (코드) |" : "") + " 틈 (코드) | 이유 (회차별) |");
+            md.AppendLine("|---|---|---|---|---|---|---|---|" + (straightMode ? "---|" : ""));
             foreach (var r in done.OrderBy(row => row.Answer == true ? 0 : 1))
             {
                 var mark = r.Verdict is "틀림" or "흔들림" ? $"**{r.Verdict}**" : r.Verdict;
                 var why = string.Join(" / ", r.Runs.Select(rr => (runs > 1 ? $"{rr.Run}) " : "") + (rr.Error ?? rr.Reason ?? ""))).Replace("|", "/");
-                md.AppendLine($"| {r.Set} | {r.Dog} | {r.Prompt} | {AnswerLabel(r.Answer)} | {r.TouchSummary} | {mark} | {why} |");
+                var tb = straightMode ? TailBaseOf(r) : null;
+                var baseCell = tb == null ? "" : tb.Percent is { } pct ? $" {pct.ToString("0.0", inv)}% {(tb.Pass == true ? "통과" : "실패")} |" : $" 못 잼 ({tb.Error}) |";
+                md.AppendLine($"| {r.Set} | {r.Dog} | {r.Prompt} | {AnswerLabel(r.Answer)} | {r.TouchSummary} | {mark} |{baseCell} {TailGapOf(r)} | {why} |");
             }
             File.WriteAllText(mdPath, md.ToString(), new UTF8Encoding(false));
             return mdPath;

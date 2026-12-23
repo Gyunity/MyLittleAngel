@@ -1,4 +1,4 @@
-﻿// 6일차: 보호자 생성 화면 (uGUI를 코드로 만듦 → 씬 파일을 손으로 고치지 않음). 상태와 흐름은 DogCreationFlow.
+// 6일차: 보호자 생성 화면 (uGUI를 코드로 만듦 → 씬 파일을 손으로 고치지 않음). 상태와 흐름은 DogCreationFlow.
 // 붙이는 법: 메뉴 Tools/Dog Creation/생성 화면 추가 (현재 씬). SampleScene처럼 AR이 없는 씬에서도 가짜 시험이 끝까지 돌아감.
 // 한글 폰트: 12/17부터 KoreanFonts(Noto Sans KR, Resources/Fonts). font·boldFont 칸에 넣으면 그걸 씀.
 //   FontStyle.Bold로 부른 글자는 Bold 폰트 파일로 그림 (가짜 굵게 대신).
@@ -312,7 +312,7 @@ namespace MyLittleAngel.Creation.UI
             AddButton(buttons, CreationStrings.SpendOk, () => flow.AnswerSpend(true), true);
         }
 
-        /// <summary>개발용 칸: 모드, 가짜 시험 설정 또는 실제 모드 키 상태, 꼬리 판단 기록 (보호자 화면에는 나중에 숨김)</summary>
+        /// <summary>개발용 칸: 모드, 가짜 시험 설정 또는 실제 모드 키 상태, 꼬리 판단·코드 검사 기록 (보호자 화면에는 나중에 숨김)</summary>
         void DrawDev()
         {
             var box = NewUI("Dev", content);
@@ -355,8 +355,8 @@ namespace MyLittleAngel.Creation.UI
                 AddText(box, $"job {job.DogId} ({job.EffectiveMode}) {job.State} · 어깨 {job.ShoulderHeightCm?.ToString() ?? "-"}cm · 이미지 세트 {job.ImageSet} · " +
                              $"꼬리 {job.TailFixRoute ?? "-"}{(job.TailFix2Prompt != null ? "+" + job.TailFix2Prompt : "")} {job.TailFixTotalAttempts}/{MeshyDefaults.TailFixRounds} · " +
                              $"3D 입력 {(job.TailFix2Used ? "2번째 재생성본" : job.TailFixUsed ? "수정본" : "원래 이미지")}{(job.TailBlocked ? " · 막힘" : "")}", 24, FontStyle.Normal, Muted);
-                foreach (var c in job.TailChecks.AsEnumerable().Reverse().Take(6))
-                    AddText(box, "  " + c, 24, FontStyle.Normal, Muted);
+                foreach (var (text, _) in job.TailLog().Take(DogCreationJob.MaxTailLogPerSet))
+                    AddText(box, "  " + text, 24, FontStyle.Normal, Muted);
             }
         }
 
