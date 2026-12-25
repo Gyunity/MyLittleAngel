@@ -1,0 +1,80 @@
+// 27일차: Play 중 Dog 오브젝트의 Inspector에서 부위 조절 (씬 뷰로 돌려 보며 확인용). 화면의 Adjust 패널과 같은 값을 쓴다.
+using System;
+using UnityEditor;
+using UnityEngine;
+
+[CustomEditor(typeof(DogBodyAdjuster))]
+public class DogBodyAdjusterEditor : Editor
+{
+    private bool refreshNeeded;
+
+    // Adjust 패널에서 바꾼 값과 거리도 바로 보이게
+    public override bool RequiresConstantRepaint() => Application.isPlaying;
+
+    public override void OnInspectorGUI()
+    {
+        var adjuster = (DogBodyAdjuster)target;
+        if (!Application.isPlaying || !adjuster.TryGetComponent<GlbRuntimeLoader>(out var loader) || !loader.IsLoaded)
+        {
+            EditorGUILayout.HelpBox("Play 중 강아지를 불러오면 조절할 수 있습니다", MessageType.Info);
+            return;
+        }
+
+        var limits = adjuster.Limits;
+        var v = adjuster.Values.Clone();
+        bool changed = false;
+        EditorGUILayout.LabelField("꼬리 뼈", $"{limits.BoneCount}개");
+        v.TailLift = Slider("꼬리 들기 (도)", limits.CanLift, adjuster.Effective.TailLift, DogTailLimits.MinLift, DogTailLimits.MaxLift, v.TailLift, ref changed);
+        v.TailCurl = Slider("꼬리 말림 합계 (도)", limits.CanCurl, adjuster.Effective.TailCurl, 0f, limits.MaxCurl, v.TailCurl, ref changed);
+        v.TailLength = Slider("꼬리 길이 (배)", limits.CanLength, adjuster.Effective.TailLength, DogTailLimits.MinLength, DogTailLimits.MaxLength, v.TailLength, ref changed);
+
+        float clearance = loader.TailClearanceRatio;
+        EditorGUILayout.LabelField("꼬리-몸 거리 (모든 자세)", float.IsNaN(clearance) ? "재지 못함"
+            : float.IsInfinity(clearance) ? "충분함" : $"몸 길이의 {clearance * 100f:0.0}%{(loader.TailTooClose ? " (너무 가까움)" : "")}");
+        if (adjuster.IsLimited)
+            EditorGUILayout.HelpBox($"몸에 닿지 않게 줄였습니다. 고른 값: 들기 {limits.Lift(v):0}, 말림 {limits.Curl(v):0}, 길이 {limits.Length(v):0.00}", MessageType.Info);
+        if (!loader.isActiveAndEnabled)
+            EditorGUILayout.HelpBox("강아지가 꺼져 있습니다. Game 화면에서 바닥을 클릭해 놓으세요", MessageType.Info);
+
+        using (new EditorGUILayout.HorizontalScope())
+        {
+            if (GUILayout.Button("Reset")) { v = new DogBodyAdjust(); changed = true; }
+            var rec = loader.RecommendedAdjust;
+            if (GUILayout.Button($"추천 (들기 {rec.TailLift:0}, 말림 {rec.TailCurl:0})")) { v = rec; changed = true; }
+            if (GUILayout.Button("Save"))
+            {
+                try { loader.SaveAdjust(); }
+                catch (Exception e) { Debug.LogException(e); }
+            }
+        }
+        EditorGUILayout.LabelField("저장 상태", adjuster.HasUnsavedChanges ? "저장 안 됨" : "저장됨");
+
+        if (changed)
+        {
+            adjuster.SetValues(v);
+            refreshNeeded = true;
+            // 일시정지 중에는 LateUpdate가 돌지 않으므로 직접 덧씌운다
+            if (EditorApplication.isPaused) adjuster.Apply();
+            SceneView.RepaintAll();
+        }
+        // 거리 재기는 무거우므로 슬라이더를 놓았을 때 한 번만
+        if (refreshNeeded && GUIUtility.hotControl == 0)
+        {
+            refreshNeeded = false;
+            loader.RequestAdjustRefresh();
+        }
+    }
+
+    // 바꾸지 않았으면 원래 값을 돌려준다 (이 모델의 제한 때문에 깎인 값이 저장되지 않게)
+    private static float Slider(string label, bool enabled, float shown, float min, float max, float stored, ref bool changed)
+    {
+        using (new EditorGUI.DisabledScope(!enabled))
+        {
+            EditorGUI.BeginChangeCheck();
+            float next = EditorGUILayout.Slider(label, shown, min, enabled ? max : min + 1f);
+            if (!EditorGUI.EndChangeCheck()) return stored;
+            changed = true;
+            return next;
+        }
+    }
+}

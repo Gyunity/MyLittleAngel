@@ -124,11 +124,11 @@ public class TapToPlace : MonoBehaviour
         // 그림자 조절 패널을 누른 건 바닥 터치로 처리하지 않음
         if (DogGroundShadow.IsPointerOverTuningPanel(screenPos)) return;
         if (DogModelSwitcher.IsPointerOverPanel(screenPos)) return;
+        if (DogAdjustPanel.IsPointerOverPanel(screenPos)) return;
         // 생성 화면(열려 있으면 화면 전체, 닫혀 있으면 '내 강아지 만들기' 버튼)을 누른 것도 바닥 터치가 아님
         if (MyLittleAngel.Creation.UI.DogCreationUI.IsPointerOverUI(screenPos)) return;
-        if (!raycastManager.Raycast(screenPos, hits, TrackableType.PlaneWithinPolygon)) return;
+        if (!TryGetFloor(screenPos, out var pose)) return;
 
-        var pose = hits[0].pose;
         if (logTaps) LogTap(pose.position);
         if (placed)
         {
@@ -143,6 +143,17 @@ public class TapToPlace : MonoBehaviour
         dogRoot.SetPositionAndRotation(pose.position, rotation);
         dogRoot.gameObject.SetActive(true);
         placed = true;
+    }
+
+    private bool TryGetFloor(Vector2 screenPos, out Pose pose)
+    {
+#if UNITY_EDITOR
+        if (EditorArStage.Active) return EditorArStage.TryGetFloor(screenPos, out pose);
+#endif
+        pose = default;
+        if (!raycastManager.Raycast(screenPos, hits, TrackableType.PlaneWithinPolygon)) return false;
+        pose = hits[0].pose;
+        return true;
     }
 
     // AR 크기 확인: 바닥에 실제 거리를 아는 두 점을 차례로 탭하면 AR이 잰 거리가 나온다

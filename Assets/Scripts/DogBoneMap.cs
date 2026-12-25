@@ -154,10 +154,16 @@ public class DogBoneMap
         if (t == null) Debug.LogWarning($"{Tag} {Profile}: {role} 역할의 뼈를 찾지 못했습니다");
     }
 
-    // hips 아래(없으면 전체)에서 이름이 tail로 시작하는 첫 뼈부터, tail로 시작하는 자식을 따라간다
+    // hips 아래에서 찾고, 없으면 모델 전체에서 찾는다 (12/22 v3i2 시험 포메처럼 꼬리가 hips가 아니라 root에 붙은 뼈대)
     private Transform[] FindTailChain()
     {
-        var searchRoot = Hips != null ? Hips : Root;
+        var chain = Hips != null ? FindTailChain(Hips) : Array.Empty<Transform>();
+        return chain.Length > 0 ? chain : FindTailChain(Root);
+    }
+
+    // searchRoot 아래에서 이름이 tail로 시작하는 첫 뼈부터, tail로 시작하는 자식을 따라간다
+    private static Transform[] FindTailChain(Transform searchRoot)
+    {
         Transform start = null;
         foreach (var t in searchRoot.GetComponentsInChildren<Transform>(true))
         {

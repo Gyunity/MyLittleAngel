@@ -32,7 +32,7 @@
 |---|---|---|
 | Chest | chest | 어깨 높이 기준 |
 | Head | head | 크기 측정에서 제외 (head 아래 귀·턱 포함 전체) |
-| Tail | hips 아래에서 이름이 tail로 시작하는 뼈를 순서대로 전부 | 2~6개. 꼬리 흔들기는 개수에 맞춰 회전을 나눔 |
+| Tail | hips 아래에서 이름이 tail로 시작하는 뼈를 순서대로 전부. 없으면 모델 전체에서 (12/22 v3i2 시험 포메는 root 아래) | 2~8개. 꼬리 흔들기는 개수에 맞춰 회전을 나눔 |
 | FrontLegL / R | clavicle.L / clavicle.R | 앞다리 시작. 어깨 높이 기준점 확인 필요 |
 | BackLegL / R | rearUpr.L / rearUpr.R | 뒷다리 시작 |
 | 앞발 끝 L / R | frontToe.L / frontToe.R | 발 그림자용 |

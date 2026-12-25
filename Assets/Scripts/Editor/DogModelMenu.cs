@@ -8,6 +8,8 @@ public static class DogModelMenu
 {
     private const string LatestMenu = "Tools/Dog/마지막으로 만든 강아지 불러오기";
     private const string DefaultMenu = "Tools/Dog/기본 모델 다시 불러오기";
+    private const string PickMenu = "Tools/Dog/GLB 골라 불러오기...";
+    private const string PickDirKey = "MyLittleAngel.DogModelMenu.PickDir";
 
     [MenuItem(LatestMenu)]
     private static void LoadLatestDog()
@@ -29,6 +31,18 @@ public static class DogModelMenu
         if (loader != null) Load(loader.DefaultModelPath);
     }
 
+    // job이 Done이 아니거나 job 폴더 밖에 있는 모델용 (예: D:\MLA_results\20261223_pom_6c5c\walking.glb)
+    [MenuItem(PickMenu)]
+    private static void LoadPicked()
+    {
+        var last = EditorPrefs.GetString(PickDirKey, "");
+        var path = EditorUtility.OpenFilePanel("불러올 GLB (걷기가 든 walking.glb 또는 model.glb)", Directory.Exists(last) ? last : "", "glb");
+        if (string.IsNullOrEmpty(path)) return;
+        EditorPrefs.SetString(PickDirKey, Path.GetDirectoryName(path));
+        Load(path, hideCreationUI: true);
+    }
+
+    [MenuItem(PickMenu, true)]
     [MenuItem(LatestMenu, true)]
     [MenuItem(DefaultMenu, true)]
     private static bool CanLoad() => EditorApplication.isPlaying;
@@ -42,7 +56,8 @@ public static class DogModelMenu
     }
 
     /// <summary>씬의 GlbRuntimeLoader로 불러온다 (Play 중에만). Meshy Debug 창 등에서도 사용</summary>
-    public static async void Load(string path)
+    /// <param name="hideCreationUI">불러오면 만들기 화면을 숨김 (이번 Play에서만)</param>
+    public static async void Load(string path, bool hideCreationUI = false)
     {
         if (!EditorApplication.isPlaying)
         {
@@ -55,6 +70,8 @@ public static class DogModelMenu
         {
             bool ok = await loader.LoadAsync(path);
             Debug.Log($"[DogModelMenu] {(ok ? "불러오기 성공" : "불러오기 실패 (이전 모델 유지 또는 무시)")}: {path}");
+            if (ok && hideCreationUI && !MyLittleAngel.Creation.UI.DogCreationUI.TryCloseForEditor())
+                Debug.LogWarning("[DogModelMenu] 강아지를 만드는 중이라 만들기 화면을 숨기지 않았습니다");
         }
         catch (System.Exception e)
         {

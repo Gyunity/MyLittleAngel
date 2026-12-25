@@ -95,6 +95,18 @@ namespace MyLittleAngel.Creation.UI
             else Rebuild();
         }
 
+#if UNITY_EDITOR
+        /// <summary>에디터: GLB 골라 불러오기 뒤 생성 화면을 숨김 (이번 Play에서만, 씬 값은 그대로).
+        /// 만드는 중이면 '닫기' 버튼처럼 닫지 않고 false</summary>
+        public static bool TryCloseForEditor()
+        {
+            if (!IsOpen) return true;
+            if (instance.flow.Busy) return false;
+            instance.SetOpen(false);
+            return true;
+        }
+#endif
+
         void SetOpen(bool value)
         {
             open = value;

@@ -340,6 +340,9 @@ namespace MyLittleAngel.Creation.Pipeline
         /// <summary>보호자가 입력한 어깨 높이(cm). height_meters로 바꾸는 계수 k는 아직 정하지 않아 저장만 함</summary>
         [JsonProperty("shoulderHeightCm")] public float? ShoulderHeightCm;
 
+        /// <summary>27일차: 보호자가 맞춘 부위 조절값 (꼬리 들기·말림·길이). 없으면 조절 없음. DogBodyAdjustStore가 읽고 씀</summary>
+        [JsonProperty("bodyAdjust", NullValueHandling = NullValueHandling.Ignore)] public DogBodyAdjust BodyAdjust;
+
         // ---------- 7주차: 앱 재시작 이어하기 ----------
         /// <summary>만든 모드 (JobModes.Fake / JobModes.Real). 없으면(12/21 이전 job) 실제 모드로 봄</summary>
         [JsonProperty("mode")] public string Mode;

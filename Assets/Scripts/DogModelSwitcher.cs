@@ -27,6 +27,9 @@ public class DogModelSwitcher : MonoBehaviour
         return panelScreenRect.Contains(new Vector2(screenPos.x, Screen.height - screenPos.y));
     }
 
+    /// <summary>지금 그려지는 패널의 화면 영역 (왼쪽 위 원점). 그리지 않으면 null. DogAdjustPanel이 옆자리를 정할 때 씀</summary>
+    public static Rect? VisibleScreenRect => Time.frameCount - panelFrame is < 0 or > 2 ? null : panelScreenRect;
+
     void Awake()
     {
         if (loader == null) loader = FindAnyObjectByType<GlbRuntimeLoader>(FindObjectsInactive.Include);
