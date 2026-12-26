@@ -1,0 +1,100 @@
+// 28일차: 오른쪽 위의 공간 이동 버튼 ("우리 아이 방" / "AR로 보기"). AR에서는 TapToPlace, 방에서는 MemorialSpace가 붙인다.
+// 왼쪽 위는 개발용 Model/Adjust 패널 자리. 생성 화면(sortingOrder 100)이 열리면 그 아래에 가려진다.
+using MyLittleAngel.Creation.UI;
+using UnityEngine;
+using UnityEngine.UI;
+
+public class SpaceSwitchButton : MonoBehaviour
+{
+    static readonly Color ButtonColor = new(0.97f, 0.96f, 0.94f, 0.92f);
+    static readonly Color Ink = new(0.16f, 0.15f, 0.14f, 1f);
+    static readonly Color HintColor = new(0f, 0f, 0f, 0.55f);
+
+    GlbRuntimeLoader dog;
+    RectTransform safeRoot, buttonRect, hint;
+    Button button;
+    Rect appliedSafe;
+
+    /// <param name="loadingHint">강아지를 불러오는 동안 화면 가운데 아래에 보일 안내. 없으면 null</param>
+    public void Bind(GlbRuntimeLoader loader, string label, string scene, string loadingHint = null)
+    {
+        dog = loader;
+        DogCreationUI.EnsureEventSystem();
+
+        var go = new GameObject("SpaceSwitchCanvas", typeof(RectTransform), typeof(Canvas), typeof(CanvasScaler), typeof(GraphicRaycaster));
+        go.transform.SetParent(transform, false);
+        var canvas = go.GetComponent<Canvas>();
+        canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+        canvas.sortingOrder = 50;
+        var scaler = go.GetComponent<CanvasScaler>();
+        scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
+        scaler.referenceResolution = new Vector2(1080, 1920);
+        scaler.matchWidthOrHeight = 0.5f;
+        safeRoot = NewUI("SafeArea", go.transform);
+
+        buttonRect = NewUI("Button", safeRoot);
+        buttonRect.anchorMin = buttonRect.anchorMax = buttonRect.pivot = Vector2.one;
+        buttonRect.anchoredPosition = new Vector2(-24f, -24f);
+        buttonRect.sizeDelta = new Vector2(300f, 106f);
+        var image = buttonRect.gameObject.AddComponent<Image>();
+        image.color = ButtonColor;
+        button = buttonRect.gameObject.AddComponent<Button>();
+        button.targetGraphic = image;
+        button.onClick.AddListener(() => SpaceNavigator.Go(scene, dog));
+        AddText(buttonRect, label, Ink, 38);
+
+        if (loadingHint != null)
+        {
+            hint = NewUI("Hint", safeRoot);
+            hint.anchorMin = hint.anchorMax = hint.pivot = new Vector2(0.5f, 0f);
+            hint.anchoredPosition = new Vector2(0f, 234f);
+            hint.sizeDelta = new Vector2(902f, 84f);
+            var bg = hint.gameObject.AddComponent<Image>();
+            bg.color = HintColor;
+            bg.raycastTarget = false;
+            AddText(hint, loadingHint, Color.white, 36);
+        }
+        Refresh();
+    }
+
+    /// <summary>버튼 위를 누름 (바닥 터치로 처리하지 않음). screenPos는 왼쪽 아래 원점</summary>
+    public bool IsPointerOver(Vector2 screenPos) => RectTransformUtility.RectangleContainsScreenPoint(buttonRect, screenPos, null);
+
+    void LateUpdate() => Refresh();
+
+    void Refresh()
+    {
+        button.interactable = dog.IsLoaded && SpaceNavigator.CanGo(dog);
+        if (hint != null) hint.gameObject.SetActive(!dog.IsLoaded);
+
+        var safe = Screen.safeArea;
+        if (safe == appliedSafe || Screen.width <= 0 || Screen.height <= 0) return;
+        appliedSafe = safe;
+        safeRoot.anchorMin = new Vector2(safe.xMin / Screen.width, safe.yMin / Screen.height);
+        safeRoot.anchorMax = new Vector2(safe.xMax / Screen.width, safe.yMax / Screen.height);
+        safeRoot.offsetMin = safeRoot.offsetMax = Vector2.zero;
+    }
+
+    static RectTransform NewUI(string name, Transform parent)
+    {
+        var go = new GameObject(name, typeof(RectTransform));
+        go.transform.SetParent(parent, false);
+        return (RectTransform)go.transform;
+    }
+
+    static void AddText(Transform parent, string label, Color color, int size)
+    {
+        var rt = NewUI("Text", parent);
+        rt.anchorMin = Vector2.zero;
+        rt.anchorMax = Vector2.one;
+        rt.offsetMin = rt.offsetMax = Vector2.zero;
+        var text = rt.gameObject.AddComponent<Text>();
+        text.font = KoreanFonts.Bold;
+        text.fontSize = size;
+        text.text = label;
+        text.color = color;
+        text.alignment = TextAnchor.MiddleCenter;
+        text.raycastTarget = false;
+        rt.gameObject.AddComponent<OneLineText>().MaxSize = size;
+    }
+}

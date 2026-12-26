@@ -65,6 +65,23 @@ namespace MyLittleAngel.Creation.UI
         public const string LoadFailed = "불러오지 못했어요";
         public const string NewDog = "처음으로";
 
+        // AR 바닥 (FloorPlacementUI)
+        public const string FloorReplace = "강아지 옮기기";
+        public const string FloorCancel = "취소";
+        public const string FloorRescan = "바닥 새로 찾기";
+        public const string FloorShowArea = "바닥 영역 켜기";
+        public const string FloorHideArea = "바닥 영역 끄기";
+        public const string FloorSearching = "휴대폰을 천천히 움직이며 바닥을 비춰 주세요";
+        public const string FloorTapToPlace = "강아지를 놓을 바닥을 눌러 주세요";
+        public const string FloorTapToMove = "강아지를 옮길 바닥을 눌러 주세요";
+
+        // 우리 아이 방 (MemorialSpace)
+        public const string SpaceToRoom = "우리 아이 방";
+        public const string SpaceToAr = "AR로 보기";
+        public const string RoomLoading = "강아지를 데려오고 있어요";
+        public const string RoomDefaultName = "우리 강아지";
+        public const string RoomPhotoEmpty = "사진이 여기에 걸려요";
+
         // 오류
         public const string ErrorTitle = "잠깐 멈췄어요";
         public const string Resume = "이어하기";

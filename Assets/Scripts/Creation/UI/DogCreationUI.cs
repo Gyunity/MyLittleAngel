@@ -57,6 +57,9 @@ namespace MyLittleAngel.Creation.UI
         /// <summary>생성 화면이 열려 있음 (화면 전체를 덮음). DogModelSwitcher가 이때 패널을 숨김</summary>
         public static bool IsOpen => instance != null && instance.isActiveAndEnabled && instance.open;
 
+        /// <summary>강아지를 만드는 중 (씬을 옮기면 끊기므로 막음)</summary>
+        public static bool IsBusy => instance != null && instance.flow != null && instance.flow.Busy;
+
         /// <summary>TapToPlace가 바닥 터치로 처리하기 전에 확인. screenPos는 Input System 좌표(왼쪽 아래 원점)</summary>
         public static bool IsPointerOverUI(Vector2 screenPos)
         {
@@ -76,7 +79,8 @@ namespace MyLittleAngel.Creation.UI
             flow.Changed += () => dirty = true;
             EnsureEventSystem();
             BuildCanvas();
-            SetOpen(openOnStart);
+            // 우리 아이 방에서 AR로 돌아온 경우에는 만들기 화면으로 덮지 않는다
+            SetOpen(openOnStart && !SelectedDog.Exists);
         }
 
         void OnDestroy()
@@ -294,6 +298,8 @@ namespace MyLittleAngel.Creation.UI
             if (job?.ShoulderHeightCm is { } cm) AddText(content, $"어깨 높이 {cm:0.#}cm", 36, FontStyle.Normal, Muted);
             if (loader != null && job != null && File.Exists(job.ModelFile))
                 AddButton(content, CreationStrings.LoadToRoom, () => LoadToRoom(job), true, !loading);
+            if (job != null && File.Exists(job.ModelFile))
+                AddButton(content, CreationStrings.SpaceToRoom, () => SpaceNavigator.Go(SpaceNavigator.RoomScene, job.ModelFile, job.ShoulderHeightCm ?? 0f), false, !loading);
             AddButton(content, CreationStrings.NewDog, () => { note = null; flow.Reset(); }, false);
         }
 
@@ -463,7 +469,7 @@ namespace MyLittleAngel.Creation.UI
         // 만들기 도움
         // =====================================================================
 
-        static void EnsureEventSystem()
+        public static void EnsureEventSystem()
         {
             if (FindAnyObjectByType<EventSystem>() != null) return;
             var go = new GameObject("EventSystem", typeof(EventSystem), typeof(InputSystemUIInputModule));

@@ -2,6 +2,7 @@
 // 강아지가 꺼져 있어도(배치 전) 보이도록 강아지와 따로 만든 오브젝트에 붙는다.
 // 다른 디버그 패널처럼 IMGUI, 화면 글자는 영어.
 using UnityEngine;
+using UnityEngine.SceneManagement;
 
 public class DogAdjustPanel : MonoBehaviour
 {
@@ -9,20 +10,37 @@ public class DogAdjustPanel : MonoBehaviour
     static Rect panelScreenRect;
     static int panelFrame = -10;
 
+    static DogAdjustPanel instance;
+
+    /// <summary>패널을 펼쳐 꾸미는 중 (방의 강아지가 이때는 돌아다니지 않음)</summary>
+    public static bool IsOpen => instance != null && instance.open;
+
     GlbRuntimeLoader loader;
     bool open;
     bool refreshNeeded;
     DogFrameTest frameTest;
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
-    static void Create()
+    static void Init()
     {
         // 에디터는 Play 때 도메인을 다시 읽지 않으므로 이전 Play의 값을 지운다
-        panelFrame = -10;
+        SceneManager.sceneLoaded -= OnSceneLoaded;
         if (!Application.isEditor && !Debug.isDebugBuild) return;
+        // AR ↔ 우리 아이 방을 오갈 때도 새 씬의 강아지에 붙인다 (이 속성은 첫 씬에서만 불림)
+        SceneManager.sceneLoaded += OnSceneLoaded;
+        Create();
+    }
+
+    static void OnSceneLoaded(Scene scene, LoadSceneMode mode) => Create();
+
+    static void Create()
+    {
+        panelFrame = -10;
+        if (instance != null) return;
         var found = FindAnyObjectByType<GlbRuntimeLoader>(FindObjectsInactive.Include);
         if (found == null) return;
-        new GameObject("DogAdjustPanel (debug)").AddComponent<DogAdjustPanel>().loader = found;
+        instance = new GameObject("DogAdjustPanel (debug)").AddComponent<DogAdjustPanel>();
+        instance.loader = found;
     }
 
     void Awake() => frameTest = gameObject.AddComponent<DogFrameTest>();

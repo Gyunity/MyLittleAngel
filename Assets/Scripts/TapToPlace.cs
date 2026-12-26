@@ -12,17 +12,6 @@ public class TapToPlace : MonoBehaviour
     [SerializeField] float yawOffset;
     [SerializeField] ARPlaneManager planeManager;
 
-    // 아래 이동 값은 기본 크기 기준. 강아지 키를 바꾸면 dog.SizeRatio만큼 곱해서 써서
-    // 큰 강아지는 더 빨리, 작은 강아지는 더 느리게 걸음 (걷기 애니메이션과 발 미끄러짐이 맞도록)
-    [Header("Move (기본 크기 기준)")]
-    [SerializeField] float moveSpeed = 0.3f;       // m/s
-    [SerializeField] float turnSpeed = 360f;       // deg/s
-    [SerializeField] float arriveDistance = 0.02f; // m
-    [Tooltip("목표까지 이 거리 안에 들어오면 감속 시작")]
-    [SerializeField] float slowDownDistance = 0.15f; // m
-    [Tooltip("감속 구간 끝에서의 최소 속도 비율")]
-    [SerializeField, Range(0.1f, 1f)] float minSpeedFactor = 0.3f;
-
     [Header("디버그")]
     [Tooltip("탭한 바닥 지점, 이전 탭과의 거리, 바닥에서 카메라까지 높이를 로그로 출력 (AR 크기 확인용)")]
     [SerializeField] bool logTaps = true;
@@ -33,19 +22,40 @@ public class TapToPlace : MonoBehaviour
     [SerializeField] Color planeFillColor = new(0.72f, 0.88f, 0.93f, 0.18f); // 연한 하늘색, 반투명
     [SerializeField] Color planeLineColor = new(1f, 1f, 1f, 0.35f);          // 흐린 흰색 테두리
 
-    float SizeRatio => dog.SizeRatio;
-    float ScaledMoveSpeed => moveSpeed * SizeRatio;
-    float ScaledArriveDistance => arriveDistance * SizeRatio;
-    float ScaledSlowDownDistance => slowDownDistance * SizeRatio;
 
     static readonly List<ARRaycastHit> hits = new();
     bool placed;
-    bool moving;
-    Vector3 target;
+    bool replacing;      // 놓은 강아지를 그대로 둔 채 새 자리를 기다리는 중
+    bool showPlanes = true;   // 놓기 전에는 켜짐, 놓으면 꺼짐. 그 사이에는 버튼으로 바꿀 수 있음
+    DogWalker walker;
+    FloorPlacementUI ui;
+    SpaceSwitchButton toRoom;
     Material planeMaterial;
+
+    public bool IsReady => dog.IsLoaded;
+    /// <summary>다음 바닥 터치가 (걷기가 아니라) 강아지를 놓는 터치임</summary>
+    public bool IsPlacing => !placed || replacing;
+    public bool IsReplacing => replacing;
+    public bool PlanesVisible => showPlanes;
+    /// <summary>인식된 바닥이 하나라도 있음</summary>
+    public bool HasFloor
+    {
+        get
+        {
+#if UNITY_EDITOR
+            if (EditorArStage.Active) return true;
+#endif
+            return planeManager.trackables.count > 0;
+        }
+    }
 
     private void Awake()
     {
+        ui = gameObject.AddComponent<FloorPlacementUI>();
+        ui.Bind(this);
+        toRoom = gameObject.AddComponent<SpaceSwitchButton>();
+        toRoom.Bind(dog, MyLittleAngel.Creation.UI.CreationStrings.SpaceToRoom, SpaceNavigator.RoomScene);
+        walker = new DogWalker(dogRoot, dog, yawOffset);
         dog.Loaded += OnDogLoaded;
         dog.LoadStarted += OnDogLoadStarted;
     }
@@ -103,8 +113,9 @@ public class TapToPlace : MonoBehaviour
     private void OnDogLoadStarted()
     {
         placed = false;
-        moving = false;
-        ShowPlanes();
+        replacing = false;
+        walker.Forget();
+        showPlanes = true;
         dogRoot.gameObject.SetActive(true);
     }
 
@@ -113,10 +124,49 @@ public class TapToPlace : MonoBehaviour
         if (!placed) dogRoot.gameObject.SetActive(false);
     }
 
+    /// <summary>강아지 옮기기: 강아지는 그대로 두고 다음 바닥 터치로 옮긴다.
+    /// 모델을 다시 불러오지 않으므로 크기, 꾸미기 값(저장 안 한 값도), 꼬리 안 닿음 한계가 그대로다</summary>
+    public void BeginReplace()
+    {
+        if (!placed || replacing) return;
+        walker.Stop();
+        replacing = true;
+        showPlanes = true;
+    }
+
+    public void CancelReplace()
+    {
+        if (!replacing) return;
+        replacing = false;
+        showPlanes = false;
+    }
+
+    public void SetPlanesVisible(bool visible) => showPlanes = visible;
+
+    /// <summary>잘못 잡힌 바닥을 모두 버리고 처음부터 찾는다. AR 원점이 바뀌어 강아지의 지금 자리는 뜻이 없어지므로
+    /// 숨겼다가 새 바닥을 누르면 놓는다 (모델은 그대로)</summary>
+    public void RescanFloor()
+    {
+        if (!dog.IsLoaded) return;
+        placed = false;
+        replacing = false;
+        walker.Forget();
+        showPlanes = true;
+        hasLastTap = false;
+        dog.StopWalkNow();
+        dogRoot.gameObject.SetActive(false);
+#if UNITY_EDITOR
+        if (EditorArStage.Active) return;
+#endif
+        var session = FindAnyObjectByType<ARSession>();
+        if (session != null) session.Reset();
+        else Debug.LogWarning("[TapToPlace] ARSession이 없어 바닥을 새로 찾지 못했습니다");
+    }
+
     private void Update()
     {
-        if (placed) HidePlanes();
-        if (moving) MoveTowardsTarget();
+        ApplyPlaneVisibility();
+        walker.Tick();
         if (!dog.IsLoaded) return;
         var pointer = Pointer.current;
         if (pointer == null || !pointer.press.wasPressedThisFrame) return;
@@ -127,12 +177,13 @@ public class TapToPlace : MonoBehaviour
         if (DogAdjustPanel.IsPointerOverPanel(screenPos)) return;
         // 생성 화면(열려 있으면 화면 전체, 닫혀 있으면 '내 강아지 만들기' 버튼)을 누른 것도 바닥 터치가 아님
         if (MyLittleAngel.Creation.UI.DogCreationUI.IsPointerOverUI(screenPos)) return;
+        if (ui.IsPointerOver(screenPos) || toRoom.IsPointerOver(screenPos)) return;
         if (!TryGetFloor(screenPos, out var pose)) return;
 
         if (logTaps) LogTap(pose.position);
-        if (placed)
+        if (!IsPlacing)
         {
-            SetTarget(pose.position);
+            walker.WalkTo(pose.position);
             return;
         }
 
@@ -143,6 +194,8 @@ public class TapToPlace : MonoBehaviour
         dogRoot.SetPositionAndRotation(pose.position, rotation);
         dogRoot.gameObject.SetActive(true);
         placed = true;
+        replacing = false;
+        showPlanes = false;
     }
 
     private bool TryGetFloor(Vector2 screenPos, out Pose pose)
@@ -152,8 +205,15 @@ public class TapToPlace : MonoBehaviour
 #endif
         pose = default;
         if (!raycastManager.Raycast(screenPos, hits, TrackableType.PlaneWithinPolygon)) return false;
-        pose = hits[0].pose;
-        return true;
+        foreach (var hit in hits)
+        {
+            // 천장이나 책상 아랫면, 이미 다른 바닥에 합쳐진 바닥은 건너뜀
+            if (hit.trackable is ARPlane plane &&
+                (plane.subsumedBy != null || plane.alignment == PlaneAlignment.HorizontalDown)) continue;
+            pose = hit.pose;
+            return true;
+        }
+        return false;
     }
 
     // AR 크기 확인: 바닥에 실제 거리를 아는 두 점을 차례로 탭하면 AR이 잰 거리가 나온다
@@ -173,55 +233,13 @@ public class TapToPlace : MonoBehaviour
         hasLastTap = true;
     }
 
-    private void SetTarget(Vector3 point)
+    // 놓은 뒤에 새로 찾은 바닥도 따르도록 매 프레임 맞춘다. 꺼 두어도 바닥 인식과 터치는 계속된다
+    private void ApplyPlaneVisibility()
     {
-        // 처음 놓은 바닥 높이를 유지 (다른 평면을 눌러도 공중으로 걸어가지 않음)
-        point.y = dogRoot.position.y;
-        float arrive = ScaledArriveDistance;
-        if ((point - dogRoot.position).sqrMagnitude <= arrive * arrive) return;
-
-        target = point;
-        moving = true;
-        // 이동 중에 새로 터치해도 걷기 애니메이션이 확실히 재생되도록 매번 호출
-        dog.PlayWalk();
-    }
-
-    private void MoveTowardsTarget()
-    {
-        var position = dogRoot.position;
-        var toTarget = target - position;
-        toTarget.y = 0f;
-
-        float arrive = ScaledArriveDistance;
-        if (toTarget.sqrMagnitude <= arrive * arrive)
-        {
-            dogRoot.position = target;
-            moving = false;
-            dog.StopWalk();
-            return;
-        }
-
-        // 도착 직전에 서서히 감속하고, 걷기 애니메이션 속도도 같이 낮춤
-        float speedFactor = Mathf.Lerp(minSpeedFactor, 1f,
-            Mathf.Clamp01(toTarget.magnitude / Mathf.Max(ScaledSlowDownDistance, 0.0001f)));
-        // 애니메이션 재생 속도는 크기와 무관 (이동 속도가 크기에 비례하므로 보폭과 맞음)
-        dog.SetWalkSpeed(speedFactor);
-
-        var lookRotation = Quaternion.LookRotation(toTarget) * Quaternion.Euler(0f, yawOffset, 0f);
-        dogRoot.SetPositionAndRotation(
-            Vector3.MoveTowards(position, target, ScaledMoveSpeed * speedFactor * Time.deltaTime),
-            Quaternion.RotateTowards(dogRoot.rotation, lookRotation, turnSpeed * Time.deltaTime));
-    }
-
-    private void HidePlanes()
-    {
-        foreach(var plane in planeManager.trackables)
-            if (plane.gameObject.activeSelf) plane.gameObject.SetActive(false);
-    }
-
-    private void ShowPlanes()
-    {
+#if UNITY_EDITOR
+        if (EditorArStage.Active) EditorArStage.SetAreaVisible(showPlanes);
+#endif
         foreach (var plane in planeManager.trackables)
-            if (!plane.gameObject.activeSelf) plane.gameObject.SetActive(true);
+            if (plane.gameObject.activeSelf != showPlanes) plane.gameObject.SetActive(showPlanes);
     }
 }

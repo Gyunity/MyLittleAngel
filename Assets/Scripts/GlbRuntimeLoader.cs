@@ -134,6 +134,9 @@ public partial class GlbRuntimeLoader : MonoBehaviour
     // 테스트/외부 입력용. 0 이하면 기본값. 다음 Update(오브젝트가 켜져 있을 때)에 반영
     public void SetShoulderHeightCm(float cm) => shoulderHeightCm = Mathf.Max(0f, cm);
 
+    /// <summary>입력한 어깨 높이 (cm). 0이면 기본 크기</summary>
+    public float InputShoulderHeightCm => shoulderHeightCm;
+
     private float EffectiveShoulderCm =>
         shoulderHeightCm > 0f ? Mathf.Clamp(shoulderHeightCm, MinShoulderCm, MaxShoulderCm) : DefaultShoulderHeightCm;
 
@@ -163,6 +166,16 @@ public partial class GlbRuntimeLoader : MonoBehaviour
 
     async void Start()
     {
+        // 다른 공간(AR ↔ 우리 아이 방)에서 데려온 강아지가 있으면 기본 모델 대신 불러온다
+        if (SelectedDog.Exists)
+        {
+            float ownShoulder = shoulderHeightCm;
+            shoulderHeightCm = SelectedDog.ShoulderCm;
+            if (await LoadAsync(SelectedDog.ModelPath) || this == null) return;
+            Debug.LogWarning("[GlbLoader] 데려온 강아지를 불러오지 못해 기본 모델을 불러옵니다");
+            shoulderHeightCm = ownShoulder;
+        }
+
         string path = DefaultModelPath;
         Debug.Log($"[GlbLoader] 경로 : {path}");
 
@@ -318,6 +331,7 @@ public partial class GlbRuntimeLoader : MonoBehaviour
         // 어깨 높이와 크기는 조절하지 않은 자세로 정한 뒤, 저장된 부위 조절을 건다
         Adjuster.SetValues(DogBodyAdjustStore.Load(LoadedPath));
         Adjuster.MarkSaved();
+        if (SelectedDog.TakeUnsaved(LoadedPath) is { } carried) Adjuster.SetValues(carried);
         if (Adjuster.IsAdjusted)
         {
             Debug.Log($"[GlbLoader] 저장된 부위 조절 적용: {Adjuster.Describe()}");
@@ -617,6 +631,14 @@ public partial class GlbRuntimeLoader : MonoBehaviour
             return;
         }
         anim.Stop();
+    }
+
+    /// <summary>블렌드 없이 바로 idle로 (걷는 중에 강아지를 숨기기 직전). 불러온 직후와 같은 상태가 된다</summary>
+    public void StopWalkNow()
+    {
+        if (anim == null) return;
+        anim.Stop();
+        if (idleClip != null) anim.Play(idleClip);
     }
 
     // 배치 전에 꺼졌다가 다시 켜질 때 idle이 멈춰 있으면 다시 재생
