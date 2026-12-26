@@ -13,6 +13,8 @@ public class MemorialRoom : MonoBehaviour
 
     readonly Dictionary<Color, Material> surfaces = new();
     readonly List<Object> owned = new();   // 방과 함께 지울 재질, 텍스처, 메시
+    readonly List<Object> photos = new();  // 액자 사진의 재질과 텍스처. 물건을 다시 놓을 때마다 지운다
+    readonly List<(MemorialItem item, Transform root)> placed = new();
     Transform shell, items;
     Mesh disc;
 
@@ -37,6 +39,8 @@ public class MemorialRoom : MonoBehaviour
     public void PlaceItems(MemorialData data)
     {
         if (items != null) Destroy(items.gameObject);
+        ClearPhotos();
+        placed.Clear();
         items = NewChild("Items");
         foreach (var item in data.Items)
         {
@@ -48,10 +52,34 @@ public class MemorialRoom : MonoBehaviour
             var go = new GameObject($"{item.Type} @ {item.Slot}");
             go.transform.SetParent(items, false);
             go.transform.SetLocalPositionAndRotation(pose.position, pose.rotation);
-            if (MemorialItems.TryBuild(item, data, this, go.transform)) continue;
+            if (MemorialItems.TryBuild(item, data, this, go.transform))
+            {
+                placed.Add((item, go.transform));
+                continue;
+            }
             Debug.LogWarning($"[MemorialRoom] 모르는 물건이라 건너뜀: {item.Type}");
             Destroy(go);
         }
+    }
+
+    /// <summary>이 선에 닿는 사진 액자 중 가장 가까운 것. 없으면 null</summary>
+    public MemorialItem PhotoAt(Ray ray)
+    {
+        MemorialItem hit = null;
+        float nearest = float.MaxValue;
+        foreach (var (item, root) in placed)
+        {
+            if (item.Type != MemorialItems.Photo) continue;
+            foreach (var r in root.GetComponentsInChildren<Renderer>())
+                if (r.bounds.IntersectRay(ray, out float d) && d < nearest) { nearest = d; hit = item; }
+        }
+        return hit;
+    }
+
+    void ClearPhotos()
+    {
+        foreach (var o in photos) if (o != null) Destroy(o);
+        photos.Clear();
     }
 
     // ---------- 도형 (기본은 방 기준, parent를 주면 그 자리 기준) ----------
@@ -66,8 +94,8 @@ public class MemorialRoom : MonoBehaviour
     public MeshRenderer AddPhoto(Vector3 pos, Quaternion rot, Vector2 size, Texture2D texture, Transform parent)
     {
         var m = new Material(photoMaterial) { mainTexture = texture };
-        owned.Add(m);
-        owned.Add(texture);
+        photos.Add(m);
+        photos.Add(texture);
         return AddShape("Photo", PrimitiveType.Quad, pos, rot, new Vector3(size.x, size.y, 1f), m, parent);
     }
 
@@ -137,6 +165,7 @@ public class MemorialRoom : MonoBehaviour
 
     void OnDestroy()
     {
+        ClearPhotos();
         foreach (var o in owned) if (o != null) Destroy(o);
     }
 }

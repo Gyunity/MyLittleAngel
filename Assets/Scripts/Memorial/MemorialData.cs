@@ -20,6 +20,10 @@ public class MemorialItem
     [JsonProperty("slot")] public string Slot;
     /// <summary>사진 등 파일. memorial.json이 있는 폴더 기준 상대 경로</summary>
     [JsonProperty("file", NullValueHandling = NullValueHandling.Ignore)] public string File;
+    /// <summary>사진을 시계 방향으로 돌린 각도 (0, 90, 180, 270). 파일은 그대로 둔다</summary>
+    [JsonProperty("rotate", DefaultValueHandling = DefaultValueHandling.Ignore)] public int Rotate;
+    /// <summary>돌린 뒤의 사진에서 보이는 부분 [x, y, 폭, 높이] (0~1, 왼쪽 위 원점). 없으면 전체</summary>
+    [JsonProperty("crop", NullValueHandling = NullValueHandling.Ignore)] public float[] Crop;
     [JsonExtensionData] public IDictionary<string, JToken> Extra;
 }
 
@@ -49,37 +53,51 @@ public class MemorialData
     {
         var file = PathFor(modelPath);
         MemorialData data = null;
+        bool broken = false;
         try
         {
             if (File.Exists(file)) data = JsonConvert.DeserializeObject<MemorialData>(File.ReadAllText(file));
         }
         catch (Exception e)
         {
+            broken = true;
             Debug.LogWarning($"[MemorialData] 방을 읽지 못해 기본 방으로 보여 줍니다 ({file}): {e.Message}");
         }
         data ??= Default(modelPath);
         data.Items ??= new();
         data.Dir = Path.GetDirectoryName(file);
+        data.broken = broken;
         return data;
+    }
+
+    /// <summary>만들 때 쓴 첫 사진의 상대 경로. 없으면 null</summary>
+    public static string CreationPhoto(string modelPath)
+    {
+        var dir = Path.GetDirectoryName(Path.GetFullPath(modelPath));
+        if (!File.Exists(Path.Combine(dir, DogCreationJob.FileName)) || !Directory.Exists(Path.Combine(dir, "input"))) return null;
+        return Directory.GetFiles(Path.Combine(dir, "input"), "photo_*.jpg").OrderBy(p => p, StringComparer.Ordinal)
+            .Select(p => "input/" + Path.GetFileName(p)).FirstOrDefault();
     }
 
     static MemorialData Default(string modelPath)
     {
-        var dir = Path.GetDirectoryName(Path.GetFullPath(modelPath));
-        string photo = null;
-        if (File.Exists(Path.Combine(dir, DogCreationJob.FileName)) && Directory.Exists(Path.Combine(dir, "input")))
-            photo = Directory.GetFiles(Path.Combine(dir, "input"), "photo_*.jpg").OrderBy(p => p, StringComparer.Ordinal)
-                .Select(p => "input/" + Path.GetFileName(p)).FirstOrDefault();
         return new MemorialData
         {
             Items =
             {
-                new MemorialItem { Type = MemorialItems.Photo, Slot = RoomSlots.Photo1, File = photo },
+                new MemorialItem { Type = MemorialItems.Photo, Slot = RoomSlots.Photo1, File = CreationPhoto(modelPath) },
                 new MemorialItem { Type = MemorialItems.NamePlate, Slot = RoomSlots.NamePlate },
             }
         };
     }
 
-    public void Save(string modelPath) =>
-        AtomicFile.WriteAllText(PathFor(modelPath), JsonConvert.SerializeObject(this, Formatting.Indented));
+    bool broken;   // 읽지 못한 파일이 있음 → 덮어쓰기 전에 남겨 둔다
+
+    public void Save(string modelPath)
+    {
+        var file = PathFor(modelPath);
+        if (broken && File.Exists(file)) File.Copy(file, $"{file}.{DateTime.Now:yyyyMMdd-HHmmss}.bak", true);
+        AtomicFile.WriteAllText(file, JsonConvert.SerializeObject(this, Formatting.Indented));
+        broken = false;
+    }
 }

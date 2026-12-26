@@ -15,6 +15,8 @@ public class MemorialSpace : MonoBehaviour
     Camera cam;
     DogWander wander;
     SpaceSwitchButton toAr;
+    PhotoFrameEditor frameEditor;
+    MemorialData data;
 
     void Awake()
     {
@@ -22,6 +24,7 @@ public class MemorialSpace : MonoBehaviour
         wander = gameObject.AddComponent<DogWander>();
         toAr = gameObject.AddComponent<SpaceSwitchButton>();
         toAr.Bind(dog, CreationStrings.SpaceToAr, SpaceNavigator.ArScene, CreationStrings.RoomLoading);
+        frameEditor = gameObject.AddComponent<PhotoFrameEditor>();
         room.Build(RoomTheme.Get(RoomTheme.DefaultId), cam);
         dogRoot.position = HiddenPosition;
         dog.LoadStarted += OnDogLoadStarted;
@@ -41,13 +44,15 @@ public class MemorialSpace : MonoBehaviour
 
     void OnDogLoadStarted()
     {
+        frameEditor.Close();
+        data = null;
         wander.End();
         dogRoot.SetPositionAndRotation(HiddenPosition, Quaternion.identity);
     }
 
     void OnDogLoaded()
     {
-        var data = MemorialData.Load(dog.LoadedPath);
+        data = MemorialData.Load(dog.LoadedPath);
         var theme = RoomTheme.Get(data.Theme);
         if (theme != room.Theme) room.Build(theme, cam);
         room.PlaceItems(data);
@@ -61,11 +66,23 @@ public class MemorialSpace : MonoBehaviour
     void OnTapped(Vector2 screenPos)
     {
         var ray = cam.ScreenPointToRay(screenPos);
+        // 벽의 액자를 누르면 사진 바꾸기 (강아지가 가리고 있으면 아님)
+        if (data != null && !IsDogHit(ray) && room.PhotoAt(ray) is { } photo)
+        {
+            frameEditor.Open(photo, data, dog.LoadedPath, () => room.PlaceItems(data));
+            return;
+        }
         if (!new Plane(Vector3.up, Vector3.zero).Raycast(ray, out float distance)) return;
         var point = ray.GetPoint(distance);
         if (room.Area.Contains(point)) wander.Call(point);   // 벽이나 방 밖을 누르면 무시
     }
 
+    bool IsDogHit(Ray ray)
+    {
+        var t = dog.transform;
+        return dog.LocalBounds.IntersectRay(new Ray(t.InverseTransformPoint(ray.origin), t.InverseTransformVector(ray.direction)));
+    }
+
     bool IsOverUI(Vector2 screenPos) =>
-        toAr.IsPointerOver(screenPos) || DogAdjustPanel.IsPointerOverPanel(screenPos) || DogModelSwitcher.IsPointerOverPanel(screenPos);
+        PhotoFrameEditor.IsOpen || toAr.IsPointerOver(screenPos) || DogAdjustPanel.IsPointerOverPanel(screenPos) || DogModelSwitcher.IsPointerOverPanel(screenPos);
 }

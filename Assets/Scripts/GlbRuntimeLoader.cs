@@ -29,6 +29,8 @@ public partial class GlbRuntimeLoader : MonoBehaviour
     [SerializeField] private float stopFadeTime = 0.4f;
 
     [Header("코드로 만드는 Idle (GLB에 idle 클립이 없을 때)")]
+    [Tooltip("멈췄을 때 네 발을 딛고 선 자세로 바꾼다. 끄면 예전처럼 걷기 첫 프레임 자세로 멈춤. 다음 불러오기부터 적용")]
+    [SerializeField] private bool standOnFourFeet = true;
     [Tooltip("숨쉬기: 가슴이 앞뒤로 기울어지는 각도")]
     [SerializeField] private float idleBreathAngle = 1.5f;
     [Tooltip("고개를 좌우로 천천히 돌리는 각도")]
@@ -87,7 +89,7 @@ public partial class GlbRuntimeLoader : MonoBehaviour
     private bool fallbackApplied;
     private Vector3 baseScale;
     private float baseShoulderHeight;   // baseScale일 때 어깨 높이 (부모 좌표, m)
-    private Vector3 groundAnchorLocal;  // 몸 중앙 바로 아래 가장 낮은 정점 높이의 점 (이 Transform 로컬). 부모 원점에 맞춘다
+    private Vector3 groundAnchorLocal;  // 꼬리를 뺀 몸 가운데 바로 아래 가장 낮은 정점 높이의 점 (이 Transform 로컬). 부모 원점에 맞춘다
     private Bounds baseLocalBounds;     // 서 있는 자세의 정점 범위 (이 Transform 로컬)
     private float appliedShoulderCm = -1f;
     private float oldFitBoundsHeight;   // 애니메이션 준비 전 renderer.bounds 높이 (기존 방식 비교용)
@@ -264,8 +266,7 @@ public partial class GlbRuntimeLoader : MonoBehaviour
         if (anim != null) anim.Stop();
         if (Adjuster != null) Adjuster.Unbind();
         adjustRefreshPending = false;
-        tailClearance = null;
-        limitInput = null;
+        ClearTailLimit();
         TailClearanceRatio = float.NaN;
         if (modelRoot != null)
         {
@@ -308,10 +309,12 @@ public partial class GlbRuntimeLoader : MonoBehaviour
     {
         BoneMap = DogBoneMap.Build(modelRoot);
         Debug.Log(BoneMap.Describe());
+        CaptureRestLegs();
         // 말림 축을 기본 자세에서 정하므로 애니메이션 준비보다 먼저 연결한다
         if (Adjuster == null) Adjuster = gameObject.AddComponent<DogBodyAdjuster>();
         Adjuster.Bind(BoneMap);
         Adjuster.Limiter = LimitTail;
+        Adjuster.PreviewLimiter = PreviewTail;
 
         // 서 있는 자세로 재야 하므로 애니메이션 준비를 먼저 한다.
         // Loaded 구독자가 오브젝트를 비활성화할 수 있으므로 크기 맞추기까지 Loaded 전에 끝낸다
@@ -341,7 +344,7 @@ public partial class GlbRuntimeLoader : MonoBehaviour
         Loaded?.Invoke();
     }
 
-    /// <summary>부위 조절값을 바꾼 뒤 부른다 (슬라이더는 놓았을 때 한 번). 그림자 범위를 다시 계산한다 (꼬리 한계와 흔들기 폭은 값을 바꿀 때 바로 정해짐).
+    /// <summary>SetValues로 부위 조절값을 바꾼 뒤 부른다 (슬라이더는 PreviewAdjust와 CommitAdjust). 그림자 범위를 다시 계산한다.
     /// 걷는 중이거나 오브젝트가 꺼져 있으면 멈추거나 켜진 뒤의 Update에서 처리</summary>
     public void RequestAdjustRefresh() => adjustRefreshPending = true;
 
@@ -372,7 +375,7 @@ public partial class GlbRuntimeLoader : MonoBehaviour
         SizeChanged?.Invoke();
     }
 
-    /// <summary>서 있는 자세(걷기 첫 프레임)에 부위 조절을 건 상태로 action을 실행하고 idle로 돌아간다.
+    /// <summary>서 있는 자세(멈춘 자세)에 부위 조절을 건 상태로 action을 실행하고 idle로 돌아간다.
     /// 걷는 중이거나 꺼져 있으면 실행하지 않고 false (꺼진 오브젝트에서는 anim.Sample이 자세를 바꾸지 않을 수 있음)</summary>
     public bool WithStandingPose(System.Action action)
     {
@@ -380,7 +383,7 @@ public partial class GlbRuntimeLoader : MonoBehaviour
         bool snap = anim != null && walkClip != null;
         float idleTime = idleClip != null ? anim[idleClip].time : 0f;
         Adjuster.Restore();
-        if (snap) SnapToWalkFirstFrame();
+        if (snap) SnapToStandPose();
         Adjuster.Apply();
         try { action(); }
         finally
@@ -422,10 +425,11 @@ public partial class GlbRuntimeLoader : MonoBehaviour
         Debug.Log($"[GlbLoader] walk 키워드 매칭: {walkMatch}");
         idleClip = ResolveClip(idleClipName, "idle");
         if (idleClip == walkClip) idleClip = null;
-        // idle 클립이 없으면 걷기 첫 프레임 자세를 기준으로 idle 클립을 만든다
+        // idle 클립이 없으면 네 발로 선 자세를 기준으로 idle 클립을 만든다
         if (idleClip == null && walkClip != null)
         {
             SnapToWalkFirstFrame();
+            BuildStandPose();
             idleClip = BuildProceduralIdle();
         }
         Debug.Log($"[GlbLoader] 걷기 클립: {walkClip ?? "(없음)"}, 대기 클립: {idleClip ?? "(없음)"}");
@@ -434,7 +438,7 @@ public partial class GlbRuntimeLoader : MonoBehaviour
         else SnapToWalkFirstFrame();
     }
 
-    // 걷기 첫 프레임 자세 위에 숨쉬기, 고개 움직임, 꼬리 흔들기를 얹은 루프 클립을 만든다.
+    // 지금 자세(네 발로 선 자세) 위에 숨쉬기, 고개 움직임, 꼬리 흔들기를 얹은 루프 클립을 만든다.
     // 걷기에서 블렌드될 때 굳는 뼈가 없도록 모든 Transform의 위치/회전/스케일을 포함한다.
     private string BuildProceduralIdle()
     {
@@ -500,7 +504,7 @@ public partial class GlbRuntimeLoader : MonoBehaviour
         return ProceduralIdleClip;
     }
 
-    // 꼬리 흔들기 값이 바뀌면 걷기 첫 프레임 자세로 맞춘 뒤 코드 idle 클립을 다시 만들어 재생한다.
+    // 꼬리 흔들기 값이 바뀌면 멈춘 자세로 맞춘 뒤 코드 idle 클립을 다시 만들어 재생한다.
     // 걷는 중에도 idle이 재생되고 있지 않으면 바로 만든다 (멈출 때 예전 폭으로 흔들어 몸에 닿지 않도록). 걷기는 끊기지 않는다.
     // 걷기와 idle이 섞이는 짧은 동안만 미룬다. 다시 만들었으면 true
     private bool RebuildProceduralIdleIfChanged()
@@ -516,6 +520,7 @@ public partial class GlbRuntimeLoader : MonoBehaviour
         anim.RemoveClip(ProceduralIdleClip);
         if (proceduralIdleAsset != null) Destroy(proceduralIdleAsset);
         anim.GetClip(walkClip).SampleAnimation(anim.gameObject, 0f);
+        ApplyStandPose();
         BuildProceduralIdle();
         if (walking)
             for (int i = 0; i < bones.Length; i++)
@@ -560,13 +565,13 @@ public partial class GlbRuntimeLoader : MonoBehaviour
         if (role == IdleRole.Head)    // 6초 주기로 천천히 두리번
             return Quaternion.Euler(idleHeadPitchAngle * Mathf.Sin(2f * phase + 1f),
                                     idleHeadYawAngle * Mathf.Sin(phase), 0f);
-        return TailWag(segment, time, EffectiveTailWagAngle);
+        return TailWag(segment, time, EffectiveTailWagAngle, BoneMap.Tail.Length);
     }
 
     // 꼬리: 1.2초 주기, 끝으로 갈수록 살짝 늦게 따라오도록 위상 지연
     // 마디당 각도 = 전체 각도 / 마디 수 → 마디 수와 관계없이 꼬리 끝 흔들림 폭이 같다
-    private Quaternion TailWag(int segment, float time, float totalAngle) =>
-        Quaternion.Euler(0f, totalAngle / Mathf.Max(1, BoneMap.Tail.Length) *
+    private static Quaternion TailWag(int segment, float time, float totalAngle, int tailCount) =>
+        Quaternion.Euler(0f, totalAngle / Mathf.Max(1, tailCount) *
                              Mathf.Sin(5f * (2f * Mathf.PI * time / IdleLength) - segment * 0.4f), 0f);
 
     private static void SetConstantCurves(AnimationClip clip, string path, string property, Vector3 v)
@@ -666,6 +671,7 @@ public partial class GlbRuntimeLoader : MonoBehaviour
         // 인스펙터나 SetShoulderHeightCm으로 바뀐 키를 반영
         if (isLoaded && !Mathf.Approximately(EffectiveShoulderCm, appliedShoulderCm))
             ApplySize();
+        if (isLoaded) FinishAdjustIfReady();
         // 인스펙터에서 바꾼 꼬리 흔들기 각도/배율을 반영
         if (isLoaded) RebuildProceduralIdleIfChanged();
         // DogBodyAdjuster.Update가 먼저 돌아 지금은 조절 전 자세다
@@ -765,6 +771,7 @@ public partial class GlbRuntimeLoader : MonoBehaviour
 
     private void OnDestroy()
     {
+        ClearTailLimit();
         if (shoulderMarker != null) Destroy(shoulderMarker.material);
         foreach (var m in clonedMaterials) if (m != null) Destroy(m);
         clonedMaterials.Clear();
@@ -990,6 +997,13 @@ public partial class GlbRuntimeLoader : MonoBehaviour
         bool snapped = anim != null && walkClip != null;
         if (snapped) SnapToWalkFirstFrame();
         bool ok = TrySample(out var s) && s.HasShoulder;
+        // 크기는 예전과 같게 걷기 첫 프레임으로 재고, 몸 가운데와 그림자 범위는 멈춘 자세로 잰다
+        var stand = s;
+        if (ok && HasStandPose)
+        {
+            ApplyStandPose();
+            if (TrySampleCore(out var core)) stand = core;
+        }
         if (snapped && idleClip != null) anim.Play(idleClip);
         if (!ok)
         {
@@ -1010,10 +1024,12 @@ public partial class GlbRuntimeLoader : MonoBehaviour
         var frame = MeasureFrame;
         baseScale = transform.localScale;
         baseShoulderHeight = s.ShoulderHeight;
-        groundAnchorLocal = transform.InverseTransformPoint(
-            frame.TransformPoint(new Vector3(s.vertexBounds.center.x, s.groundY, s.vertexBounds.center.z)));
+        // 기준점(DogRoot)은 꼬리를 뺀 몸 가운데. 꼬리까지 넣으면 몸이 앞으로 3~9cm(키 40cm) 치우쳐
+        // 카메라, 방 영역, 누른 자리로 걷기가 모두 꼬리 쪽을 기준으로 삼았다
+        var center = BodyCenter(stand);
+        groundAnchorLocal = transform.InverseTransformPoint(frame.TransformPoint(new Vector3(center.x, s.groundY, center.z)));
 
-        baseLocalBounds = ToLocalBounds(s.vertexBounds);
+        baseLocalBounds = ToLocalBounds(stand.vertexBounds);
 
         // 기존 방식(전체 renderer.bounds = targetHeight)이었다면 어깨가 몇 cm였는지 = 자동 기본값.
         // 이 값을 쓰면 스케일이 기존과 정확히 같아진다
@@ -1026,6 +1042,20 @@ public partial class GlbRuntimeLoader : MonoBehaviour
                       $"전체 높이 = {s.TotalHeight * oldScale * 100f:0.00}cm\n" +
                       $"  기본값: {DefaultShoulderHeightCm:0.00}cm ({(defaultShoulderHeightCm > 0f ? "인스펙터 지정" : "자동 = 기존 크기 유지")})");
         return true;
+    }
+
+    // 꼬리를 뺀 몸(코끝 ~ 엉덩이, 발 포함)의 가운데. 꼬리를 모르는 모델은 전체 가운데
+    private static Vector3 BodyCenter(SizeSample s)
+    {
+        bool init = false;
+        var b = new Bounds();
+        for (int i = 0; i < s.points.Count; i++)
+        {
+            if (s.tailW[i] >= BodyMaxTailWeight) continue;
+            if (!init) { b = new Bounds(s.points[i], Vector3.zero); init = true; }
+            else b.Encapsulate(s.points[i]);
+        }
+        return init ? b.center : s.vertexBounds.center;
     }
 
     // MeasureFrame 기준 정점 범위를 이 Transform 로컬로 (회전이 있어도 맞도록 8개 꼭짓점을 모두 변환)

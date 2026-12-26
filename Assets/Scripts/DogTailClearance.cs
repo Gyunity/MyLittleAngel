@@ -61,9 +61,8 @@ public class DogTailClearance
     private readonly List<(int skin, int index)> tips = new(), body = new(), mixed = new();
     private readonly List<Pose> poses = new();
     private readonly ThreadLocal<Scratch> scratch;
+    private readonly object poseOrder = new();   // IsSafe가 자세 순서를 바꾸므로 여러 곳에서 동시에 불러도 한 번에 하나씩
 
-    /// <summary>IsSafe가 마지막으로 false였을 때 걸린 자리</summary>
-    public Hit LastBlocked { get; private set; }
 
     /// <summary>지켜야 할 거리 (기준 좌표 단위)</summary>
     public float SafeDistance { get; }
@@ -164,41 +163,46 @@ public class DogTailClearance
         Parallel.ForEach(poses, p => p.Floor = Mathf.Min(SafeDistance, Measure(p, zeroAngles, 1f, minWagAngle).Distance * 0.999f));
     }
 
-    /// <summary>모든 자세에서 기준 거리를 지키는지</summary>
-    public bool IsSafe(float[] angles, float length, float wagAngle)
+    /// <summary>모든 자세에서 기준 거리를 지키는지. blocked: 지키지 못했을 때 걸린 자리. threads: 함께 쓸 스레드 수 (-1이면 제한 없음)</summary>
+    public bool IsSafe(float[] angles, float length, float wagAngle, int threads, out Hit blocked)
     {
-        // 바로 전에 걸린 자세가 맨 앞에 있다. 다음 값도 같은 자세에서 걸리는 일이 많아 이것만으로 끝나는 경우가 많다
-        int blockedAt = -1;
-        var blocked = Measure(poses[0], angles, length, wagAngle);
-        if (blocked.Distance < poses[0].Floor) blockedAt = 0;
-        else
+        lock (poseOrder)
         {
-            var gate = new object();
-            Parallel.For(1, poses.Count, (i, state) =>
+            // 바로 전에 걸린 자세가 맨 앞에 있다. 다음 값도 같은 자세에서 걸리는 일이 많아 이것만으로 끝나는 경우가 많다
+            int blockedAt = -1;
+            var found = Measure(poses[0], angles, length, wagAngle);
+            if (found.Distance < poses[0].Floor) blockedAt = 0;
+            else
             {
-                if (state.IsStopped) return;
-                var hit = Measure(poses[i], angles, length, wagAngle);
-                if (hit.Distance >= poses[i].Floor) return;
-                lock (gate) { blocked = hit; blockedAt = i; }
-                state.Stop();
-            });
+                var gate = new object();
+                Parallel.For(1, poses.Count, new ParallelOptions { MaxDegreeOfParallelism = threads }, (i, state) =>
+                {
+                    if (state.IsStopped) return;
+                    var hit = Measure(poses[i], angles, length, wagAngle);
+                    if (hit.Distance >= poses[i].Floor) return;
+                    lock (gate) { found = hit; blockedAt = i; }
+                    state.Stop();
+                });
+            }
+            blocked = blockedAt < 0 ? default : found;
+            if (blockedAt < 0) return true;
+            (poses[0], poses[blockedAt]) = (poses[blockedAt], poses[0]);
+            return false;
         }
-        if (blockedAt < 0) return true;
-        LastBlocked = blocked;
-        (poses[0], poses[blockedAt]) = (poses[blockedAt], poses[0]);
-        return false;
     }
 
     /// <summary>모든 자세 중 가장 가까운 쌍</summary>
-    public Hit Closest(float[] angles, float length, float wagAngle)
+    public Hit Closest(float[] angles, float length, float wagAngle, int threads)
     {
-        var hits = new Hit[poses.Count];
-        Parallel.For(0, hits.Length, i => hits[i] = Measure(poses[i], angles, length, wagAngle));
-        var best = hits[0];
-        foreach (var h in hits) if (h.Distance < best.Distance) best = h;
-        return best;
+        lock (poseOrder)
+        {
+            var hits = new Hit[poses.Count];
+            Parallel.For(0, hits.Length, new ParallelOptions { MaxDegreeOfParallelism = threads }, i => hits[i] = Measure(poses[i], angles, length, wagAngle));
+            var best = hits[0];
+            foreach (var h in hits) if (h.Distance < best.Distance) best = h;
+            return best;
+        }
     }
-
     // 여러 스레드에서 부른다: 자세와 스킨은 읽기만 하고 계산 공간은 스레드마다 따로다
     private Hit Measure(Pose p, float[] angles, float length, float wagAngle)
     {

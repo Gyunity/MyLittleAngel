@@ -29,7 +29,7 @@ public class DogBodyAdjusterEditor : Editor
         v.TailLength = Slider("꼬리 길이 (배)", limits.CanLength, adjuster.Effective.TailLength, DogTailLimits.MinLength, DogTailLimits.MaxLength, v.TailLength, ref changed);
 
         float clearance = loader.TailClearanceRatio;
-        EditorGUILayout.LabelField("꼬리-몸 거리 (모든 자세)", float.IsNaN(clearance) ? "재지 못함"
+        EditorGUILayout.LabelField("꼬리-몸 거리 (모든 자세)", loader.IsAdjustPending ? "계산 중" : float.IsNaN(clearance) ? "재지 못함"
             : float.IsInfinity(clearance) ? "충분함" : $"몸 길이의 {clearance * 100f:0.0}%{(loader.TailTooClose ? " (너무 가까움)" : "")}");
         if (adjuster.IsLimited)
             EditorGUILayout.HelpBox($"몸에 닿지 않게 줄였습니다. 고른 값: 들기 {limits.Lift(v):0}, 말림 {limits.Curl(v):0}, 길이 {limits.Length(v):0.00}", MessageType.Info);
@@ -51,17 +51,17 @@ public class DogBodyAdjusterEditor : Editor
 
         if (changed)
         {
-            adjuster.SetValues(v);
             refreshNeeded = true;
-            // 일시정지 중에는 LateUpdate가 돌지 않으므로 직접 덧씌운다
-            if (EditorApplication.isPaused) adjuster.Apply();
+            // 일시정지 중에는 Update와 LateUpdate가 돌지 않으므로 바로 계산해서 직접 덧씌운다
+            if (EditorApplication.isPaused) { adjuster.SetValues(v); adjuster.Apply(); }
+            else loader.PreviewAdjust(v);
             SceneView.RepaintAll();
         }
         // 거리 재기는 무거우므로 슬라이더를 놓았을 때 한 번만
         if (refreshNeeded && GUIUtility.hotControl == 0)
         {
             refreshNeeded = false;
-            loader.RequestAdjustRefresh();
+            loader.CommitAdjust();
         }
     }
 

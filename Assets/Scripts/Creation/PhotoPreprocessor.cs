@@ -1,5 +1,5 @@
 // run.js toDataUri와 같은 방식: 긴 변 2048px 이하로 축소 → 흰 배경 합성 → JPEG(90) → data URI.
-// 다른 점: Unity LoadImage는 EXIF 회전을 적용하지 않음 (6일차 갤러리 연동 때 처리), webp를 읽지 못함.
+// 29일차: EXIF 방향 표시대로 픽셀을 돌려 바로 세움 (run.js의 sharp().rotate()와 같음). 다른 점: webp를 읽지 못함.
 using System;
 using System.IO;
 using UnityEngine;
@@ -15,6 +15,7 @@ namespace MyLittleAngel.Creation
         public struct Result
         {
             public string DataUri;
+            public byte[] Jpeg;
             public string FileName;
             public int OriginalWidth, OriginalHeight;
             public long OriginalBytes;
@@ -86,11 +87,22 @@ namespace MyLittleAngel.Creation
                 if (dst == null) dst = new Texture2D(tw, th, TextureFormat.RGBA32, false);
                 dst.SetPixels32(px);
                 dst.Apply(false);
+                // EXIF 표시가 있으면 줄인 뒤 바로 세운다 (표시는 JPEG로 다시 만들 때 사라지므로 픽셀을 돌려야 함)
+                int orientation = PhotoOrientation.Read(bytes);
+                if (orientation != 1)
+                {
+                    px = PhotoOrientation.Apply(px, ref tw, ref th, orientation);
+                    DestroyTex(dst);
+                    dst = new Texture2D(tw, th, TextureFormat.RGBA32, false);
+                    dst.SetPixels32(px);
+                    dst.Apply(false);
+                }
                 var jpg = dst.EncodeToJPG(JpegQuality);
 
                 return new Result
                 {
                     DataUri = "data:image/jpeg;base64," + Convert.ToBase64String(jpg),
+                    Jpeg = jpg,
                     OriginalWidth = w, OriginalHeight = h, OriginalBytes = bytes.Length,
                     SentWidth = tw, SentHeight = th, SentBytes = jpg.Length,
                 };

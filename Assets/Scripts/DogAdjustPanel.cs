@@ -52,7 +52,7 @@ public class DogAdjustPanel : MonoBehaviour
 
     void OnGUI()
     {
-        if (loader == null || !loader.IsLoaded || MyLittleAngel.Creation.UI.DogCreationUI.IsOpen) return;
+        if (loader == null || !loader.IsLoaded || MyLittleAngel.Creation.UI.DogCreationUI.IsOpen || PhotoFrameEditor.IsOpen) return;
 
         float scale = Mathf.Min(Screen.width, Screen.height) / 400f;
         var safe = Screen.safeArea; // 왼쪽 아래 원점
@@ -86,12 +86,13 @@ public class DogAdjustPanel : MonoBehaviour
         panelScreenRect = new Rect(rect.x * scale, rect.y * scale, rect.width * scale, rect.height * scale);
         panelFrame = Time.frameCount;
 
-        // 거리 재기는 무거우므로 끄는 동안이 아니라 슬라이더를 놓았을 때 한 번만
+        // 꼬리 한계 계산은 무거우므로 끄는 동안에는 어림값만 보여 주고, 슬라이더를 놓았을 때 한 번만 정확히 계산한다
         if (refreshNeeded && GUIUtility.hotControl == 0)
         {
             refreshNeeded = false;
-            loader.RequestAdjustRefresh();
+            loader.CommitAdjust();
         }
+        else if (open && !refreshNeeded && Event.current.type == EventType.Repaint) loader.WarmAdjust();
     }
 
     void DrawContents()
@@ -107,7 +108,7 @@ public class DogAdjustPanel : MonoBehaviour
         v.TailLength = Slider("Length x", limits.CanLength, adjuster.Effective.TailLength, DogTailLimits.MinLength, DogTailLimits.MaxLength, "0.00", v.TailLength, ref changed);
 
         float clearance = loader.TailClearanceRatio;
-        GUILayout.Label("Tail-body gap: " + (float.IsNaN(clearance) ? "?" : float.IsInfinity(clearance) ? "OK"
+        GUILayout.Label("Tail-body gap: " + (loader.IsAdjustPending || refreshNeeded ? "..." : float.IsNaN(clearance) ? "?" : float.IsInfinity(clearance) ? "OK"
             : $"{clearance * 100f:0.0}%{(loader.TailTooClose ? "  TOO CLOSE" : "")}") +
             (adjuster.IsLimited ? "  (limited)" : ""));
 
@@ -126,7 +127,7 @@ public class DogAdjustPanel : MonoBehaviour
         if (frameTest.Status.Length > 0) GUILayout.Label(frameTest.Status);
 
         if (!changed) return;
-        adjuster.SetValues(v);
+        loader.PreviewAdjust(v);
         refreshNeeded = true;
     }
 

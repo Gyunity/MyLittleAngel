@@ -23,6 +23,7 @@ public class OrbitCamera : MonoBehaviour
     float curYaw, curPitch, curDistance;    // 화면에 쓰는 값 (부드럽게 따라감)
     float yawVel, pitchVel, distanceVel;
     Vector3 pivot, pivotVel;
+    Vector3 followPos, followVel;           // 강아지 위치와 걷는 속도 (카메라가 뒤처지지 않게)
 
     int fingers;
     bool blocked, dragging, multi;
@@ -51,6 +52,8 @@ public class OrbitCamera : MonoBehaviour
     public void Follow(Transform target, float bodyHeight, float radius)
     {
         follow = target;
+        followPos = target.position;
+        followVel = Vector3.zero;
         lookHeight = Mathf.Max(0.3f, bodyHeight * 0.7f);
         bodyRadius = radius;
         SetDistance(distance);
@@ -76,12 +79,22 @@ public class OrbitCamera : MonoBehaviour
         }
     }
 
-    // 가까이 볼수록 강아지를 가운데에, 멀리 볼수록 방 전체를 가운데에 둔다
+    const float PivotSmooth = 0.35f;
+
+    // 언제나 강아지 몸 가운데(DogRoot)를 본다. 부드럽게 따라가면 걷는 동안 속도 x 시간만큼 뒤처져
+    // 강아지가 걷는 쪽으로 쏠려 보이므로, 그만큼 앞을 목표로 삼는다
     Vector3 WantedPivot()
     {
-        var p = follow != null ? follow.position : Vector3.zero;
-        float share = Mathf.Lerp(1f, 0.6f, Mathf.InverseLerp(minDistance, maxDistance, curDistance));
-        return new Vector3(p.x * share, lookHeight, p.z * share);
+        var p = follow != null ? follow.position + followVel * PivotSmooth : Vector3.zero;
+        return new Vector3(p.x, lookHeight, p.z);
+    }
+
+    void TrackFollow()
+    {
+        if (follow == null || Time.deltaTime <= 0f) return;
+        var moved = (follow.position - followPos) / Time.deltaTime;
+        followPos = follow.position;
+        followVel = Vector3.Lerp(followVel, moved, 1f - Mathf.Exp(-Time.deltaTime / 0.1f));
     }
 
     void LateUpdate()
@@ -89,7 +102,8 @@ public class OrbitCamera : MonoBehaviour
         curYaw = Mathf.SmoothDamp(curYaw, yaw, ref yawVel, smoothTime);
         curPitch = Mathf.SmoothDamp(curPitch, pitch, ref pitchVel, smoothTime);
         curDistance = Mathf.SmoothDamp(curDistance, distance, ref distanceVel, smoothTime);
-        pivot = Vector3.SmoothDamp(pivot, WantedPivot(), ref pivotVel, 0.35f);
+        TrackFollow();
+        pivot = Vector3.SmoothDamp(pivot, WantedPivot(), ref pivotVel, PivotSmooth);
         Place();
     }
 

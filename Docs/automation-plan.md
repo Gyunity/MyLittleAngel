@@ -286,7 +286,7 @@ Keep the tail's natural shape (a curled tail stays curled), but hold it slightly
 | Meshy/MeshyTaskPoller.cs ✅ | Retry-After나 5초 간격으로 폴링, 진행률 콜백, 취소 토큰 |
 | DogCreationPipeline.cs | 단계 상태 머신 (R2 고정), 재시도와 재개, IRigStep(구현은 MeshyRigStep 하나) |
 | DogCreationJob.cs | job.json 저장과 읽기 (단계별 작업 id, 어깨 높이, 사진 수) |
-| PhotoPreprocessor.cs ✅ | 긴 변을 2048px로 줄이고 흰 배경 합성, JPEG(90)로 인코딩해 data URI로 변환. 사진 1~3장 모두 image-to-image 참고 사진으로 보냄. jpg/png만 받음 (Unity LoadImage는 webp를 읽지 못함). EXIF 회전은 6일차 갤러리 연동 때 처리 |
+| PhotoPreprocessor.cs ✅ | 긴 변을 2048px로 줄이고 흰 배경 합성, JPEG(90)로 인코딩해 data URI로 변환. 사진 1~3장 모두 image-to-image 참고 사진으로 보냄. jpg/png만 받음 (Unity LoadImage는 webp를 읽지 못함). 12/26부터 EXIF 방향 표시대로 픽셀을 바로 세워서 보냄 (`PhotoOrientation.cs`, 새로 만드는 강아지에만) |
 | GlbDownloader.cs | URL을 persistentDataPath/dogs/{id}/model.glb로 저장 (임시 파일에 받은 뒤 이름 변경) |
 | DogBoneMap.cs | 역할(Chest, Head, Tail[], FrontLegL/R, BackLegL/R, 발끝)과 실제 뼈 이름을 연결. MeshyQuadruped 프로필(주 경로, meshy-rig-bones.md)과 SampleDog 프로필을 두고, 로딩 후 자동으로 골라 결과를 로그로 남김 |
 | ShoulderToRigHeight.cs | 어깨 높이(cm)를 height_meters(전체 높이)로 변환. 어깨cm/100 × k (k = 전체/어깨) |
@@ -346,7 +346,7 @@ Keep the tail's natural shape (a curled tail stays curled), but hold it slightly
 2. 어깨 높이 → height_meters의 k값 (A/B/C 리깅 모델에서 측정, 5일차). 리깅 품질이 크기에 따라 달라지는지.
 3. clavicle 기준 어깨 높이 측정이 맞는지 (5일차, 줄자 50cm).
 4. 생성 GLB가 항상 +Z를 보는지. B는 +Z 확인(2일차 Blender 정렬). 아니라면 회전할 방법이 필요함.
-5. 사진 선택 방법: 실기기 갤러리를 열려면 NativeGallery(외부 플러그인)가 필요함. 추가할지 결정 필요. 그 전까지는 에디터 파일 선택 창과 persistentDataPath/input/ 폴더를 씀. EXIF 회전도 이때 처리.
+5. 사진 선택 방법: 실기기 갤러리를 열려면 NativeGallery(외부 플러그인)가 필요함. 추가할지 결정 필요. 그 전까지는 에디터 파일 선택 창과 persistentDataPath/input/ 폴더를 씀. EXIF 회전은 12/26에 처리함. → 12/26 결정: NativeGallery 1.9.5 사용 (`Assets/Plugins/NativeGallery`, MIT).
 6. 텍스처가 리깅 후에도 유지되는지 (v2 리깅 출력에는 텍스처 URL이 없음. walking.glb에 포함되는지 앱에서 확인).
 7. 생성 도중 결과 URL 만료(3일)와 job 재개가 충돌하는 경우의 UX.
 8. 이미지 모델 선택: nano-banana-2 외 모델(pro 등)이 털·무늬를 더 잘 유지하는지 (2주차 이후).

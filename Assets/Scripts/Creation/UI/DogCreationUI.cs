@@ -174,8 +174,8 @@ namespace MyLittleAngel.Creation.UI
             }
 
             bool canAdd = flow.Photos.Count < DogCreationFlow.MaxPhotos;
+            if (PhotoPicker.Available) AddButton(content, CreationStrings.AddPhoto, PickPhoto, false, canAdd);
 #if UNITY_EDITOR
-            AddButton(content, CreationStrings.AddPhoto, PickPhotoEditor, false, canAdd);
             AddButton(content, CreationStrings.FillSample, FillSample, false, true, 100);
 #endif
             AddButton(content, CreationStrings.AddFromInputFolder, AddFromInputFolder, false, canAdd, 100);
@@ -395,16 +395,15 @@ namespace MyLittleAngel.Creation.UI
             _ = flow.StartAsync();
         }
 
-#if UNITY_EDITOR
-        void PickPhotoEditor()
+        void PickPhoto() => PhotoPicker.Pick(path =>
         {
-            var path = UnityEditor.EditorUtility.OpenFilePanelWithFilters("사진 선택", "", new[] { "이미지", "jpg,jpeg,png" });
-            if (string.IsNullOrEmpty(path)) return;
+            if (path == null || this == null) return;
             note = flow.TryAddPhoto(path, out var err) ? null : err;
             dirty = true;
             drawn = null;
-        }
+        });
 
+#if UNITY_EDITOR
         void FillSample()
         {
             var dir = Path.GetFullPath(Path.Combine(Application.dataPath, "..", "Tools", "meshy-test", "input", "A"));
@@ -680,7 +679,10 @@ namespace MyLittleAngel.Creation.UI
             try
             {
                 var tex = new Texture2D(2, 2);
-                if (File.Exists(file) && tex.LoadImage(File.ReadAllBytes(file)))
+                var bytes = File.Exists(file) ? File.ReadAllBytes(file) : null;
+                // 폰 사진은 EXIF 방향대로 바로 세워 보여 준다 (보내는 사진과 같게)
+                if (bytes != null && PhotoOrientation.Read(bytes) != 1) bytes = PhotoPreprocessor.FromBytes(bytes).Jpeg;
+                if (bytes != null && tex.LoadImage(bytes))
                 {
                     textures.Add(tex);
                     raw.texture = tex;

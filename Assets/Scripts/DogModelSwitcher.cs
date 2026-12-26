@@ -84,7 +84,7 @@ public class DogModelSwitcher : MonoBehaviour
         if (!showPanel || loader == null) return;
         // 생성 화면이 열려 있으면 숨김 (IMGUI는 항상 uGUI 위에 그려져 생성 화면 글을 가림). 닫히면 다시 그림.
         // 그리지 않는 동안 panelFrame이 갱신되지 않아 IsPointerOverPanel은 2프레임 뒤 false가 됨
-        if (MyLittleAngel.Creation.UI.DogCreationUI.IsOpen) return;
+        if (MyLittleAngel.Creation.UI.DogCreationUI.IsOpen || PhotoFrameEditor.IsOpen) return;
 
         float scale = Mathf.Min(Screen.width, Screen.height) / 400f;
         var safe = Screen.safeArea; // 왼쪽 아래 원점

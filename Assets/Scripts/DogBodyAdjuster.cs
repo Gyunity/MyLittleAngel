@@ -26,6 +26,8 @@ public class DogBodyAdjuster : MonoBehaviour
     public DogBodyAdjust Effective { get; private set; } = new();
     /// <summary>뼈 수 제한을 건 값을 받아 더 줄인 값을 돌려준다 (꼬리가 몸에 닿지 않게, GlbRuntimeLoader가 연결). 없으면 그대로</summary>
     public System.Func<DogBodyAdjust, DogBodyAdjust> Limiter { private get; set; }
+    /// <summary>끄는 동안 쓰는 빠른 어림 제한 (기다리지 않음). 없으면 Limiter를 씀</summary>
+    public System.Func<DogBodyAdjust, DogBodyAdjust> PreviewLimiter { private get; set; }
     /// <summary>거리 한계 때문에 고른 값보다 줄었음</summary>
     public bool IsLimited => !Effective.SameAs(Clamped(Values));
     public Vector3[] Axes => axes;
@@ -72,17 +74,26 @@ public class DogBodyAdjuster : MonoBehaviour
         tail = System.Array.Empty<Transform>();
         Limits = default;
         Limiter = null;
+        PreviewLimiter = null;
         Values = new DogBodyAdjust();
         Effective = new DogBodyAdjust();
         MarkSaved();
     }
 
     /// <summary>조절값을 바꾼다. 다음 LateUpdate부터 보인다</summary>
-    public void SetValues(DogBodyAdjust value)
+    public void SetValues(DogBodyAdjust value) => Set(value, Limiter);
+
+    /// <summary>슬라이더를 끄는 동안 쓴다: 어림 제한으로 바로 보여 준다. 놓으면 GlbRuntimeLoader.CommitAdjust가 정확한 값으로 바꾼다</summary>
+    public void PreviewValues(DogBodyAdjust value) => Set(value, PreviewLimiter ?? Limiter);
+
+    /// <summary>고른 값에 뼈 수 제한만 건 값</summary>
+    public DogBodyAdjust ClampedValues => Clamped(Values);
+
+    private void Set(DogBodyAdjust value, System.Func<DogBodyAdjust, DogBodyAdjust> limiter)
     {
         Values = value.Clone();
-        Effective = Clamped(Values);
-        if (Limiter != null) Effective = Limiter(Effective);
+        var wanted = Clamped(Values);
+        Effective = limiter != null ? limiter(wanted) : wanted;
         active = Effective.TailLift != 0f || Effective.TailCurl != 0f || Effective.TailLength != 1f;
         if (tail.Length > 0) GetAngles(Effective, angles, out length);
         else length = 1f;
@@ -92,11 +103,19 @@ public class DogBodyAdjuster : MonoBehaviour
         new() { TailLift = Limits.Lift(v), TailCurl = Limits.Curl(v), TailLength = Limits.Length(v) };
 
     /// <summary>조절값(제한 안)을 뼈마다 거는 각도와 길이 배율로 바꾼다</summary>
-    public void GetAngles(DogBodyAdjust v, float[] result, out float lengthScale)
+    public void GetAngles(DogBodyAdjust v, float[] result, out float lengthScale) => AngleFunction()(v, result, out lengthScale);
+
+    /// <summary>GetAngles와 같은 계산. 지금 모델의 값을 붙잡아 두므로 다른 스레드에서 써도 되고 모델이 바뀌어도 섞이지 않는다</summary>
+    public TailLimitSolver.GetAngles AngleFunction()
     {
-        Distribute(v.TailCurl, weights, Limits.CurlPerBone, result);
-        result[0] += v.TailLift;
-        lengthScale = v.TailLength;
+        var w = weights;
+        float perBone = Limits.CurlPerBone;
+        return (DogBodyAdjust v, float[] result, out float lengthScale) =>
+        {
+            Distribute(v.TailCurl, w, perBone, result);
+            result[0] += v.TailLift;
+            lengthScale = v.TailLength;
+        };
     }
 
     /// <summary>total을 비중대로 나누되 하나가 maxEach를 넘지 않게 하고, 넘친 만큼은 남은 뼈에 다시 나눈다</summary>

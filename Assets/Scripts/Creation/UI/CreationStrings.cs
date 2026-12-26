@@ -82,6 +82,18 @@ namespace MyLittleAngel.Creation.UI
         public const string RoomDefaultName = "우리 강아지";
         public const string RoomPhotoEmpty = "사진이 여기에 걸려요";
 
+        // 액자 사진 (PhotoFrameEditor)
+        public const string FrameTitle = "액자 사진";
+        public const string FrameGuide = "모서리를 끌어 자르고, 안쪽을 끌어 자리를 옮겨요";
+        public const string FramePick = "사진 고르기";
+        public const string FrameOriginal = "만들 때 쓴 사진";
+        public const string FrameTurn = "90도 돌리기";
+        public const string FrameWhole = "전체 보기";
+        public const string FrameSave = "걸기";
+        public const string FrameEmpty = "액자에 걸 사진을 골라 주세요";
+        public const string FrameReadFailed = "이 사진은 열 수 없어요. 다른 사진을 골라 주세요";
+        public const string FrameSaveFailed = "저장하지 못했어요. 다시 눌러 주세요";
+
         // 오류
         public const string ErrorTitle = "잠깐 멈췄어요";
         public const string Resume = "이어하기";

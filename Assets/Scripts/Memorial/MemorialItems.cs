@@ -3,7 +3,6 @@
 // 바닥에 놓는 물건은 room.Area.AddObstacle로 강아지가 피해 가게 한다.
 using System;
 using System.Collections.Generic;
-using System.IO;
 using MyLittleAngel.Creation.UI;
 using UnityEngine;
 using UnityEngine.UI;
@@ -38,7 +37,7 @@ public static class MemorialItems
     static void BuildPhoto(MemorialItem item, MemorialData data, MemorialRoom room, Transform parent)
     {
         const float maxSide = 0.56f, matWidth = 0.035f, frameWidth = 0.03f;
-        var texture = LoadPhoto(item, data);
+        var texture = FramePhoto.Load(item, data.Dir);
         // 사진 비율을 지키고 긴 변을 맞춘다
         var size = texture == null ? new Vector2(maxSide * 0.8f, maxSide)
             : new Vector2(texture.width, texture.height) * (maxSide / Mathf.Max(texture.width, texture.height));
@@ -48,22 +47,6 @@ public static class MemorialItems
         room.AddQuad("Mat", new Vector3(0f, 0f, 0.028f), FaceRoom, inner, Mat, parent);
         if (texture != null) room.AddPhoto(new Vector3(0f, 0f, 0.031f), FaceRoom, size, texture, parent);
         else AddText(parent, CreationStrings.RoomPhotoEmpty, new Vector3(0f, 0f, 0.031f), size, MutedInk, 34);
-    }
-
-    static Texture2D LoadPhoto(MemorialItem item, MemorialData data)
-    {
-        if (string.IsNullOrEmpty(item.File)) return null;
-        var path = Path.Combine(data.Dir, item.File);
-        Texture2D texture = null;
-        try
-        {
-            texture = new Texture2D(2, 2, TextureFormat.RGBA32, true) { wrapMode = TextureWrapMode.Clamp, anisoLevel = 4 };
-            if (texture.LoadImage(File.ReadAllBytes(path), true)) return texture;
-            Debug.LogWarning($"[MemorialItems] 사진을 읽지 못했습니다: {path}");
-        }
-        catch (Exception e) { Debug.LogWarning($"[MemorialItems] 사진을 읽지 못했습니다 ({path}): {e.Message}"); }
-        UnityEngine.Object.Destroy(texture);
-        return null;
     }
 
     static void BuildNamePlate(MemorialItem item, MemorialData data, MemorialRoom room, Transform parent)
