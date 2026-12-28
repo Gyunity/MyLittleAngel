@@ -19,50 +19,18 @@ public class DogBodyAdjust
     /// <summary>꼬리 뼈 간격 배율 (1 = 원래)</summary>
     [JsonProperty("tailLength")] public float TailLength = 1f;
 
-    /// <summary>말린 꼬리 추천값. 곧은 꼬리는 들기 40·말림 123 (12/24 포메 6c5c에서 고름)이고, 이미 위로 올라간 꼬리일수록
-    /// 비율대로 줄여 60도부터는 원래 모양 그대로 둔다. 몸에 닿는 만큼은 거리 한계가 더 줄인다</summary>
-    /// <param name="tailElevation">조절 전 꼬리 방향 (도, 0 = 뒤, 90 = 위, 음수 = 아래)</param>
-    public static DogBodyAdjust Recommended(float tailElevation)
+    /// <summary>꼬리 값만 꺼내거나 바꾼다. 다른 부위의 값은 그대로 (파일에는 위의 세 칸으로 저장)</summary>
+    [JsonIgnore]
+    public TailAdjust Tail
     {
-        float k = 1f - Mathf.Clamp01(tailElevation / 60f);
-        return new() { TailLift = Mathf.Round(40f * k), TailCurl = Mathf.Round(123f * k) };
+        get => new(TailLift, TailCurl, TailLength);
+        set => (TailLift, TailCurl, TailLength) = (value.Lift, value.Curl, value.Length);
     }
 
     public DogBodyAdjust Clone() => (DogBodyAdjust)MemberwiseClone();
 
-    public bool SameAs(DogBodyAdjust o) =>
-        TailLift.Equals(o.TailLift) && TailCurl.Equals(o.TailCurl) && TailLength.Equals(o.TailLength);
-}
-
-/// <summary>꼬리 뼈 수로 정하는 꼬리 조절 제한</summary>
-public readonly struct DogTailLimits
-{
-    public const float MinLift = -20f, MaxLift = 60f;
-    public const float MaxCurlTotal = 135f;
-    public const float MinLength = 0.7f, MaxLength = 1.3f;
-
-    public readonly int BoneCount;
-    /// <summary>뼈 하나에 걸 수 있는 최대 말림 (도)</summary>
-    public readonly float CurlPerBone;
-
-    public DogTailLimits(int boneCount)
-    {
-        BoneCount = boneCount;
-        CurlPerBone = boneCount >= 3 ? 45f : boneCount == 2 ? 30f : 0f;
-    }
-
-    public bool CanLift => BoneCount >= 1;
-    public bool CanCurl => BoneCount >= 2;
-    public bool CanLength => BoneCount >= 2;   // 뼈 사이 간격이 있어야 함
-    public float MaxCurl => Mathf.Min(MaxCurlTotal, CurlPerBone * BoneCount);
-
-    public float Lift(DogBodyAdjust a) => CanLift ? Clamp(a.TailLift, MinLift, MaxLift, 0f) : 0f;
-    public float Curl(DogBodyAdjust a) => CanCurl ? Clamp(a.TailCurl, 0f, MaxCurl, 0f) : 0f;
-    public float Length(DogBodyAdjust a) => CanLength ? Clamp(a.TailLength, MinLength, MaxLength, 1f) : 1f;
-
-    // 파일에 NaN이 들어 있어도 뼈가 깨지지 않게 기본값으로
-    static float Clamp(float v, float min, float max, float fallback) =>
-        float.IsNaN(v) ? fallback : Mathf.Clamp(v, min, max);
+    /// <summary>모든 부위의 값이 같음 ("저장 안 됨" 표시용). 새 부위의 값을 넣으면 여기에도 넣는다. 꼬리 계산은 TailAdjust.SameAs를 쓴다</summary>
+    public bool SameAs(DogBodyAdjust o) => Tail.SameAs(o.Tail);
 }
 
 public static class DogBodyAdjustStore

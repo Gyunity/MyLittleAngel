@@ -8,6 +8,8 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using MyLittleAngel.Creation.Pipeline;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEngine;
 using Object = UnityEngine.Object;
@@ -43,6 +45,8 @@ public static class DogBodyAdjusterCheck
             ("꼬리 찾기: hips 아래 먼저, 없으면 root 아래", TailSearch),
             ("추천값: 꼬리 방향 0도 이하 40/123, 60도 이상 0/0, 사이는 이어짐", RecommendedByDirection),
             ("저장: job.json bodyAdjust / GLB 옆 파일 / 깨진 파일", Storage),
+            ("꼬리를 제한하거나 추천값으로 바꿔도 꼬리 아닌 값이 남음", KeepsOtherValues),
+            ("저장 키가 그대로이고 예전 파일과 NaN을 읽음", FileFormat),
         };
         var sb = new StringBuilder("[DogBodyAdjusterCheck]\n");
         bool all = true;
@@ -240,21 +244,21 @@ public static class DogBodyAdjusterCheck
         foreach (var e in expected)
         {
             using var rig = new Rig(e.n);
-            var limits = rig.Adjuster.Limits;
+            var limits = rig.Adjuster.Tail.Limits;
             string error = First(
                 Near("뼈 수", limits.BoneCount, e.n),
-                Near("들기 최대", limits.Lift(Adjust(999, 0, 1)), e.lift),
-                Near("들기 최소", limits.Lift(Adjust(-999, 0, 1)), e.n > 0 ? -20 : 0),
-                Near("말림 최대", limits.Curl(Adjust(0, 999, 1)), e.curl),
-                Near("말림 최소", limits.Curl(Adjust(0, -999, 1)), 0),
-                Near("길이 최소", limits.Length(Adjust(0, 0, 0)), e.min),
-                Near("길이 최대", limits.Length(Adjust(0, 0, 99)), e.max),
-                Near("NaN 말림", limits.Curl(Adjust(0, float.NaN, 1)), 0));
+                Near("들기 최대", limits.Lift(new TailAdjust(999, 0, 1)), e.lift),
+                Near("들기 최소", limits.Lift(new TailAdjust(-999, 0, 1)), e.n > 0 ? -20 : 0),
+                Near("말림 최대", limits.Curl(new TailAdjust(0, 999, 1)), e.curl),
+                Near("말림 최소", limits.Curl(new TailAdjust(0, -999, 1)), 0),
+                Near("길이 최소", limits.Length(new TailAdjust(0, 0, 0)), e.min),
+                Near("길이 최대", limits.Length(new TailAdjust(0, 0, 99)), e.max),
+                Near("NaN 말림", limits.Curl(new TailAdjust(0, float.NaN, 1)), 0));
             if (error != null) return $"뼈 {e.n}개 {error}";
 
             // 뼈에 실제로 걸린 각도도 제한 안이어야 함
             rig.Adjuster.SetValues(Adjust(0, 999, 1));
-            var angles = rig.Adjuster.BoneAngles();
+            var angles = rig.Adjuster.Tail.BoneAngles();
             error = First(Near("걸린 말림 합계", angles.Sum(), e.curl),
                 angles.Any(a => a > e.each + 0.01f) ? $"뼈당 {angles.Max()}도 > {e.each}도" : null);
             if (error != null) return $"뼈 {e.n}개 {error}";
@@ -273,12 +277,12 @@ public static class DogBodyAdjusterCheck
     {
         var result = new float[6];
         // ee42와 비슷한 비중 (끝 마디가 아주 짧음)
-        DogBodyAdjuster.Distribute(135, new[] { 0.066f, 0.058f, 0.048f, 0.050f, 0.032f, 0.009f }, 45, result);
+        TailPart.Distribute(135, new[] { 0.066f, 0.058f, 0.048f, 0.050f, 0.032f, 0.009f }, 45, result);
         if (Mathf.Abs(result.Sum() - 135) > 0.01f) return $"합계 {result.Sum()}";
         if (result[5] > 10f) return $"짧은 끝 마디에 {result[5]:0.0}도";
         // 한 뼈에 몰린 비중: 45도에서 막히고 나머지는 다른 뼈로
         var three = new float[3];
-        DogBodyAdjuster.Distribute(100, new[] { 1f, 0.1f, 0.1f }, 45, three);
+        TailPart.Distribute(100, new[] { 1f, 0.1f, 0.1f }, 45, three);
         return First(Near("첫 뼈", three[0], 45), Near("둘째 뼈", three[1], 27.5f), Near("합계", three.Sum(), 100));
     }
 
@@ -318,7 +322,7 @@ public static class DogBodyAdjusterCheck
         using var rig = new Rig(3);
         using var plain = new Rig(3);
         rig.Adjuster.SetValues(Adjust(30, 90, 1.2f));
-        var angles = rig.Adjuster.BoneAngles();
+        var angles = rig.Adjuster.Tail.BoneAngles();
         for (int f = 0; f < 20; f++)
         {
             rig.Frame(0, f * 0.035f);
@@ -352,16 +356,16 @@ public static class DogBodyAdjusterCheck
     {
         string At(float angle, float lift, float curl)
         {
-            var r = DogBodyAdjust.Recommended(angle);
-            return First(Near($"{angle}도 들기", r.TailLift, lift), Near($"{angle}도 말림", r.TailCurl, curl), Near($"{angle}도 길이", r.TailLength, 1));
+            var r = TailAdjust.Recommended(angle);
+            return First(Near($"{angle}도 들기", r.Lift, lift), Near($"{angle}도 말림", r.Curl, curl), Near($"{angle}도 길이", r.Length, 1));
         }
         string error = First(At(-24, 40, 123), At(0, 40, 123), At(15, 30, 92), At(30, 20, 62), At(60, 0, 0), At(120, 0, 0));
         // 방향이 조금 달라졌을 때 값이 뛰지 않고, 위로 갈수록 커지지 않음
         for (float a = -30f; error == null && a < 90f; a += 1f)
         {
-            var p = DogBodyAdjust.Recommended(a);
-            var q = DogBodyAdjust.Recommended(a + 1f);
-            if (q.TailLift > p.TailLift || q.TailCurl > p.TailCurl || p.TailCurl - q.TailCurl > 3.1f) error = $"{a}도 근처에서 뜀: {p.TailCurl} → {q.TailCurl}";
+            var p = TailAdjust.Recommended(a);
+            var q = TailAdjust.Recommended(a + 1f);
+            if (q.Lift > p.Lift || q.Curl > p.Curl || p.Curl - q.Curl > 3.1f) error = $"{a}도 근처에서 뜀: {p.Curl} → {q.Curl}";
         }
         return error;
     }
@@ -400,5 +404,42 @@ public static class DogBodyAdjusterCheck
         // 깨진 파일: 경고만 남기고 기본값
         File.WriteAllText(DogBodyAdjustStore.SidecarPath(outside), "{ broken");
         return Same("깨진 파일", DogBodyAdjustStore.Load(outside), 0, 0, 1);
+    }
+
+    // 다른 부위의 값이 아직 없어 version 칸을 대신 쓴다
+    private static string KeepsOtherValues()
+    {
+        using var rig = new Rig(3);
+        rig.Adjuster.Limiter = t => t.WithCurl(10f);
+        rig.Adjuster.PreviewLimiter = t => t.WithCurl(20f);
+        var v = Adjust(20, 999, 1.2f);
+        v.Version = 7;
+        rig.Adjuster.SetValues(v);
+        string error = First(
+            Near("제한 뒤", rig.Adjuster.Effective.Version, 7), Near("뼈 수 제한만", rig.Adjuster.ClampedValues.Version, 7),
+            Near("제한한 말림", rig.Adjuster.Effective.TailCurl, 10), Near("고른 말림", rig.Adjuster.Values.TailCurl, 999),
+            rig.Adjuster.IsLimited ? null : "줄었는데 IsLimited가 false");
+        rig.Adjuster.PreviewValues(v);
+        v.Tail = TailAdjust.Recommended(0f);
+        return error ?? First(
+            Near("끄는 동안", rig.Adjuster.Effective.Version, 7), Near("끄는 동안 말림", rig.Adjuster.Effective.TailCurl, 20),
+            Near("추천값 뒤", v.Version, 7), Near("추천 말림", v.TailCurl, 123), Near("추천 길이", v.TailLength, 1));
+    }
+
+    private static string FileFormat()
+    {
+        string keys = string.Join(",", JObject.FromObject(Adjust(1, 2, 1.1f)).Properties().Select(p => p.Name));
+        if (keys != "version,tailLift,tailCurl,tailLength") return $"저장 키가 바뀜: {keys}";
+        var old = JsonConvert.DeserializeObject<DogBodyAdjust>("{\"version\":1,\"tailLift\":40.0,\"tailCurl\":123.0,\"tailLength\":1.1}");
+        string error = First(Near("예전 들기", old.TailLift, 40), Near("예전 말림", old.TailCurl, 123), Near("예전 길이", old.TailLength, 1.1f));
+        if (error != null) return error;
+
+        // NaN이 있어도 "저장 안 됨"이 뜨지 않고, 조절 없음으로 보인다
+        using var rig = new Rig(3);
+        rig.Adjuster.SetValues(JsonConvert.DeserializeObject<DogBodyAdjust>("{\"tailLift\":NaN,\"tailCurl\":NaN,\"tailLength\":NaN}"));
+        rig.Adjuster.MarkSaved();
+        return !float.IsNaN(rig.Adjuster.Values.TailCurl) ? "NaN을 그대로 읽지 않음"
+            : rig.Adjuster.HasUnsavedChanges ? "NaN인데 저장 안 됨으로 나옴"
+            : rig.Adjuster.IsLimited || rig.Adjuster.IsAdjusted ? "NaN인데 조절이 걸림" : null;
     }
 }

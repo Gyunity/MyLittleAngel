@@ -48,9 +48,9 @@ public sealed class TailLimitCache
     }
 
     /// <summary>저장된 칸. 없거나 기준이 다르거나 읽지 못하면 빈 목록</summary>
-    public Dictionary<(int lift, int length), DogBodyAdjust> Load()
+    public Dictionary<(int lift, int length), TailAdjust> Load()
     {
-        var cells = new Dictionary<(int, int), DogBodyAdjust>();
+        var cells = new Dictionary<(int, int), TailAdjust>();
         try
         {
             modelHash = HashModel();
@@ -63,7 +63,7 @@ public sealed class TailLimitCache
             }
             foreach (var c in saved.Cells)
                 if (c is { Length: 5 } && Array.TrueForAll(c, float.IsFinite))
-                    cells[((int)c[0], (int)c[1])] = new DogBodyAdjust { TailLift = c[2], TailCurl = c[3], TailLength = c[4] };
+                    cells[((int)c[0], (int)c[1])] = new TailAdjust(c[2], c[3], c[4]);
             Debug.Log($"[TailLimitCache] 저장된 꼬리 한계 {cells.Count}칸을 씁니다: {FilePath}");
         }
         catch (Exception e)
@@ -74,7 +74,7 @@ public sealed class TailLimitCache
         return cells;
     }
 
-    public void Save(Dictionary<(int lift, int length), DogBodyAdjust> cells)
+    public void Save(Dictionary<(int lift, int length), TailAdjust> cells)
     {
         try
         {
@@ -82,7 +82,7 @@ public sealed class TailLimitCache
             if (modelHash == null || !File.Exists(modelPath)) return;
             var saved = new Saved { Model = modelHash, Basis = basis, Cells = new() };
             foreach (var (key, v) in cells)
-                saved.Cells.Add(new[] { key.lift, key.length, v.TailLift, v.TailCurl, v.TailLength });
+                saved.Cells.Add(new[] { key.lift, key.length, v.Lift, v.Curl, v.Length });
             AtomicFile.WriteAllText(FilePath, JsonConvert.SerializeObject(saved));
         }
         catch (Exception e) { Debug.LogWarning($"[TailLimitCache] 꼬리 한계를 저장하지 못했습니다 (다음에 다시 구함): {e.Message}"); }

@@ -11,11 +11,11 @@ using UnityEngine;
 public sealed class TailLimitSolver : IDisposable
 {
     /// <summary>조절값(제한 안) → 뼈마다 각도와 길이 배율. 뒤에서 불러도 되는 함수여야 한다</summary>
-    public delegate void GetAngles(DogBodyAdjust v, float[] result, out float length);
+    public delegate void GetAngles(TailAdjust v, float[] result, out float length);
 
     public sealed class Result
     {
-        public DogBodyAdjust Value;            // 안 닿게 줄인 값
+        public TailAdjust Value;               // 안 닿게 줄인 값
         public float WagScale = 1f;            // 이 값에서 안 닿는 가장 큰 흔들기 배율
         public float Ratio;                    // 모든 자세의 꼬리-몸 최소 거리 / 몸 길이
         public DogTailClearance.Hit Closest;   // 가장 가까운 쌍
@@ -42,7 +42,7 @@ public sealed class TailLimitSolver : IDisposable
     private readonly CancellationTokenSource disposed = new();
 
     // (들기 칸, 길이 칸) → 그 자리에서 끝까지 말았을 때의 결과
-    private readonly Dictionary<(int lift, int length), DogBodyAdjust> cells = new();
+    private readonly Dictionary<(int lift, int length), TailAdjust> cells = new();
     private List<(int lift, int length)> wantedCells = new();   // 지금 슬라이더 자리를 둘러싼 칸 (가장 먼저 채움)
     private readonly TailLimitCache cache;
     private readonly Task loadCache;           // 저장된 칸을 읽는 중 (끝날 때까지 새로 구하지 않음)
@@ -71,7 +71,7 @@ public sealed class TailLimitSolver : IDisposable
 
     /// <summary>안 닿는 값으로 줄이고 흔들기 폭도 정한다. 같은 입력이면 언제나 같은 결과</summary>
     /// <param name="threads">함께 쓸 스레드 수. -1이면 제한 없음</param>
-    public Result Solve(DogBodyAdjust wanted, int threads = -1, CancellationToken cancel = default)
+    public Result Solve(TailAdjust wanted, int threads = -1, CancellationToken cancel = default)
     {
         var run = new Run(this, threads, cancel);
         var v = run.Limit(wanted);
@@ -81,10 +81,9 @@ public sealed class TailLimitSolver : IDisposable
     }
 
     /// <summary>뒤에서 Solve. 그동안 어림값 칸 채우기는 쉰다</summary>
-    public Task<Result> SolveAsync(DogBodyAdjust wanted, CancellationToken cancel)
+    public Task<Result> SolveAsync(TailAdjust wanted, CancellationToken cancel)
     {
         holdFill = true;
-        wanted = wanted.Clone();
         return Task.Run(() =>
         {
             using var link = CancellationTokenSource.CreateLinkedTokenSource(cancel, disposed.Token);
@@ -97,7 +96,7 @@ public sealed class TailLimitSolver : IDisposable
     private static int FillThreads => Mathf.Max(1, Environment.ProcessorCount / 4);
 
     /// <summary>조절 패널이 열려 있는 동안 부른다: 지금 길이에서 들기별 최대 말림을 뒤에서 미리 채운다 (이미 돌고 있거나 다 찼으면 아무것도 안 함)</summary>
-    public void Warm(DogBodyAdjust now)
+    public void Warm(TailAdjust now)
     {
         holdFill = false;
         lock (cells) StartFill(Around(now));
@@ -105,35 +104,33 @@ public sealed class TailLimitSolver : IDisposable
 
     /// <summary>끄는 동안 보여 줄 값. 기다리지 않는다. 놓으면 Solve가 정확한 값으로 바꾼다</summary>
     /// <param name="last">지금 보이는 값 (아는 칸이 하나도 없을 때 이만큼까지만 만다)</param>
-    public DogBodyAdjust Preview(DogBodyAdjust wanted, DogBodyAdjust last)
+    public TailAdjust Preview(TailAdjust wanted, TailAdjust last)
     {
         holdFill = false;
         var want = Around(wanted);
-        DogBodyAdjust best = null;
+        TailAdjust? best = null;
         lock (cells)
         {
             foreach (var key in want)
-                if (cells.TryGetValue(key, out var c) && (best == null || c.TailCurl < best.TailCurl)) best = c;
+                if (cells.TryGetValue(key, out var c) && (best == null || c.Curl < best.Value.Curl)) best = c;
             if (best == null)
             {
                 float nearest = float.MaxValue;
                 foreach (var (key, c) in cells)
                 {
-                    float d = Mathf.Abs(key.lift - wanted.TailLift / LiftStep) + Mathf.Abs(key.length - wanted.TailLength / LengthStep);
+                    float d = Mathf.Abs(key.lift - wanted.Lift / LiftStep) + Mathf.Abs(key.length - wanted.Length / LengthStep);
                     if (d < nearest) { nearest = d; best = c; }
                 }
             }
             StartFill(want);
         }
-        var v = wanted.Clone();
-        v.TailCurl = Mathf.Min(v.TailCurl, best?.TailCurl ?? last.TailCurl);
-        return v;
+        return wanted.WithCurl(Mathf.Min(wanted.Curl, best?.Curl ?? last.Curl));
     }
 
     // 값을 둘러싼 칸들 (가까운 것부터)
-    private static List<(int lift, int length)> Around(DogBodyAdjust v)
+    private static List<(int lift, int length)> Around(TailAdjust v)
     {
-        float a = v.TailLift / LiftStep, b = v.TailLength / LengthStep;
+        float a = v.Lift / LiftStep, b = v.Length / LengthStep;
         var keys = new List<(int, int)>();
         foreach (int i in Sides(a))
             foreach (int k in Sides(b)) keys.Add((i, k));
@@ -165,7 +162,7 @@ public sealed class TailLimitSolver : IDisposable
                     lock (cells) key = NextCell();
                     if (key == null) break;
                     var run = new Run(this, FillThreads, disposed.Token);
-                    var v = run.Limit(new DogBodyAdjust { TailLift = key.Value.lift * LiftStep, TailCurl = maxCurl, TailLength = key.Value.length * LengthStep });
+                    var v = run.Limit(new TailAdjust(key.Value.lift * LiftStep, maxCurl, key.Value.length * LengthStep));
                     lock (cells) cells[key.Value] = v;
                     added = true;
                     if (unsaved.Elapsed.TotalSeconds < SaveEverySeconds) continue;
@@ -183,7 +180,7 @@ public sealed class TailLimitSolver : IDisposable
     private void SaveCells()
     {
         if (cache == null) return;
-        Dictionary<(int lift, int length), DogBodyAdjust> copy;
+        Dictionary<(int lift, int length), TailAdjust> copy;
         lock (cells) copy = new(cells);
         cache.Save(copy);
     }
@@ -217,7 +214,7 @@ public sealed class TailLimitSolver : IDisposable
             angles = new float[owner.boneCount];
         }
 
-        private bool IsSafe(DogBodyAdjust v, float wagScale)
+        private bool IsSafe(TailAdjust v, float wagScale)
         {
             cancel.ThrowIfCancellationRequested();
             o.getAngles(v, angles, out float length);
@@ -226,27 +223,20 @@ public sealed class TailLimitSolver : IDisposable
             return false;
         }
 
-        public DogBodyAdjust Limit(DogBodyAdjust wanted)
+        public TailAdjust Limit(TailAdjust wanted)
         {
             float minWag = o.settings.MinWagScale;
-            var v = wanted.Clone();
-            if (IsSafe(v, minWag)) return v;
+            if (IsSafe(wanted, minWag)) return wanted;
             // 들기와 길이는 고른 대로 두고 말림부터 줄인다
-            float curl = v.TailCurl;
-            v.TailCurl = 0f;
-            if (IsSafe(v, minWag))
-            {
-                v.TailCurl = Largest(curl, c => { var t = v.Clone(); t.TailCurl = c; return t; });
-                return v;
-            }
+            var straight = wanted.WithCurl(0f);
+            if (IsSafe(straight, minWag)) return straight.WithCurl(Largest(wanted.Curl, c => straight.WithCurl(c)));
             // 말림이 없어도 닿으면 들기와 길이도 조절 전 쪽으로 되돌린다
-            var straight = v.Clone();
-            DogBodyAdjust Scaled(float k) => new() { TailLift = straight.TailLift * k, TailLength = Mathf.Lerp(1f, straight.TailLength, k) };
+            TailAdjust Scaled(float k) => new(straight.Lift * k, 0f, Mathf.Lerp(1f, straight.Length, k));
             return Scaled(Largest(1f, Scaled));
         }
 
         // 0(안전하다고 보는 값)에서 max 사이에서 안 닿는 가장 큰 값. 돌려주는 값은 항상 직접 확인한 값이다
-        private float Largest(float max, Func<float, DogBodyAdjust> make)
+        private float Largest(float max, Func<float, TailAdjust> make)
         {
             float lo = 0f, hi = max;
             for (int i = 0; i < SearchSteps; i++)
@@ -258,7 +248,7 @@ public sealed class TailLimitSolver : IDisposable
         }
 
         // 이 값에서 안 닿는 가장 큰 흔들기 배율과, 그때 모든 자세에서 가장 가까운 거리
-        public void Wag(DogBodyAdjust v, Result result)
+        public void Wag(TailAdjust v, Result result)
         {
             float min = o.settings.MinWagScale, safe = o.settings.SafeRatio, scale = 1f;
             var blocked = Blocked;   // 말림을 막은 자리만 남긴다
@@ -284,7 +274,7 @@ public sealed class TailLimitSolver : IDisposable
             result.Ratio = ratio;
         }
 
-        private float MinRatio(DogBodyAdjust v, float wagScale, Result result)
+        private float MinRatio(TailAdjust v, float wagScale, Result result)
         {
             cancel.ThrowIfCancellationRequested();
             o.getAngles(v, angles, out float length);

@@ -20,7 +20,7 @@ public class DogBodyAdjusterEditor : Editor
             return;
         }
 
-        var limits = adjuster.Limits;
+        var limits = adjuster.Tail.Limits;
         var v = adjuster.Values.Clone();
         bool changed = false;
         EditorGUILayout.LabelField("꼬리 뼈", $"{limits.BoneCount}개");
@@ -32,7 +32,7 @@ public class DogBodyAdjusterEditor : Editor
         EditorGUILayout.LabelField("꼬리-몸 거리 (모든 자세)", loader.IsAdjustPending ? "계산 중" : float.IsNaN(clearance) ? "재지 못함"
             : float.IsInfinity(clearance) ? "충분함" : $"몸 길이의 {clearance * 100f:0.0}%{(loader.TailTooClose ? " (너무 가까움)" : "")}");
         if (adjuster.IsLimited)
-            EditorGUILayout.HelpBox($"몸에 닿지 않게 줄였습니다. 고른 값: 들기 {limits.Lift(v):0}, 말림 {limits.Curl(v):0}, 길이 {limits.Length(v):0.00}", MessageType.Info);
+            EditorGUILayout.HelpBox($"몸에 닿지 않게 줄였습니다. 고른 값: 들기 {limits.Lift(v.Tail):0}, 말림 {limits.Curl(v.Tail):0}, 길이 {limits.Length(v.Tail):0.00}", MessageType.Info);
         if (!loader.isActiveAndEnabled)
             EditorGUILayout.HelpBox("강아지가 꺼져 있습니다. Game 화면에서 바닥을 클릭해 놓으세요", MessageType.Info);
 
@@ -40,7 +40,7 @@ public class DogBodyAdjusterEditor : Editor
         {
             if (GUILayout.Button("Reset")) { v = new DogBodyAdjust(); changed = true; }
             var rec = loader.RecommendedAdjust;
-            if (GUILayout.Button($"추천 (들기 {rec.TailLift:0}, 말림 {rec.TailCurl:0})")) { v = rec; changed = true; }
+            if (GUILayout.Button($"추천 (들기 {rec.Lift:0}, 말림 {rec.Curl:0})")) { v.Tail = rec; changed = true; }
             if (GUILayout.Button("Save"))
             {
                 try { loader.SaveAdjust(); }

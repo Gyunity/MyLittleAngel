@@ -18,11 +18,11 @@ public partial class GlbRuntimeLoader
     private TailLimitSolver tailSolver;
     private Task<TailLimitSolver.Result> adjustTask;   // 슬라이더를 놓은 뒤 뒤에서 도는 정확한 계산
     private CancellationTokenSource adjustCancel;
-    private DogBodyAdjust adjustInput;
+    private TailAdjust adjustInput;
     private float tailBodyLength;                 // 조절 전 서 있는 자세의 몸 길이 (비율의 기준)
     private bool[] tailIsTip, tailIsBody;         // 정점 구분 (CollectVertices 순서, 확인용 다시 재기에 씀)
     private float[] tailAngles;
-    private DogBodyAdjust limitInput;
+    private TailAdjust? limitInput;               // 마지막으로 정확히 계산한 꼬리 값과 그 결과. 버리는 곳은 ClearTailLimit 하나
     private TailLimitSolver.Result limitResult;
     private DogTailClearance.Hit tailClosest, tailBlocked;   // 지금 값에서 가장 가까운 쌍, 더 못 말게 막는 쌍
     private Vector3[] tailRestPoints;             // 조절 전 서 있는 자세의 정점 (로그의 자리 표시용)
@@ -32,7 +32,7 @@ public partial class GlbRuntimeLoader
     /// <summary>조절 전 서 있는 자세의 꼬리 방향: 첫 꼬리 뼈 → 끝 뼈 (도, 0 = 뒤, 90 = 위, 음수 = 아래)</summary>
     public float TailElevation { get; private set; }
     /// <summary>이 모델의 추천 조절값 (거리 한계를 걸기 전)</summary>
-    public DogBodyAdjust RecommendedAdjust => DogBodyAdjust.Recommended(TailElevation);
+    public TailAdjust RecommendedAdjust => TailAdjust.Recommended(TailElevation);
 
     private void MeasureTailElevation()
     {
@@ -42,7 +42,7 @@ public partial class GlbRuntimeLoader
         float angle = Mathf.Atan2(d.y, -Vector3.Dot(d, BodyForward(default))) * Mathf.Rad2Deg;
         TailElevation = angle < -90f ? angle + 360f : angle;   // 등 위로 넘어가 앞·아래를 향한 꼬리도 "위로 많이 감"으로
         var rec = RecommendedAdjust;
-        Debug.Log($"[GlbLoader] 꼬리 방향 {TailElevation:0}도 (0 = 뒤, 90 = 위) → 추천 들기 {rec.TailLift:0}, 말림 {rec.TailCurl:0}");
+        Debug.Log($"[GlbLoader] 꼬리 방향 {TailElevation:0}도 (0 = 뒤, 90 = 위) → 추천 들기 {rec.Lift:0}, 말림 {rec.Curl:0}");
     }
 
     // 불러온 직후 서 있는 자세에서 한 번. 끝나면 서 있는 자세로 돌아온다
@@ -126,7 +126,7 @@ public partial class GlbRuntimeLoader
         var baseRot = Array.ConvertAll(tail, t => t.localRotation);
         int tailCount = tail.Length;
         tailAngles = new float[tail.Length];
-        var built = new DogTailClearance(tail, skins.ToArray(), Adjuster.Axes,
+        var built = new DogTailClearance(tail, skins.ToArray(), Adjuster.Tail.Axes,
             tailBodyLength * tailClearanceSafeRatio * SearchMargin,
             (index, time, wagAngle) => Quaternion.Inverse(parentRot[index]) * TailWag(index, time, wagAngle, tailCount) * parentRot[index] * baseRot[index],
             (s, i) => tailIsTip[starts[s] + i], (s, i) => tailIsBody[starts[s] + i]);
@@ -165,11 +165,11 @@ public partial class GlbRuntimeLoader
 
         built.SetFloors(tailAngles, idleTailWagTotalAngle * tailWagMinScale);
         tailClearance = built;
-        tailSolver = new TailLimitSolver(built, Adjuster.AngleFunction(), tail.Length, Adjuster.Limits.MaxCurl, new TailLimitSolver.Settings
+        tailSolver = new TailLimitSolver(built, Adjuster.Tail.AngleFunction(), tail.Length, Adjuster.Tail.Limits.MaxCurl, new TailLimitSolver.Settings
         {
             WagAngle = idleTailWagTotalAngle, MinWagScale = tailWagMinScale, SafeRatio = tailClearanceSafeRatio, BodyLength = tailBodyLength,
         }, new TailLimitCache(LoadedPath, TailLimitBasis()));
-        LimitTail(new DogBodyAdjust());
+        LimitTail(TailAdjust.None);
         Debug.Log($"[GlbLoader] 꼬리-몸 거리 준비: 자세 {built.PoseCount}개, 꼬리 정점 {built.TipCount}개 x 몸 정점 {built.BodyCount}개, {sw.ElapsedMilliseconds}ms");
         LogTailClearance("조절 전");
     }
@@ -179,7 +179,7 @@ public partial class GlbRuntimeLoader
         $"skin {(int)QualitySettings.skinWeights}; safe {tailClearanceSafeRatio}x{SearchMargin}; wag {idleTailWagTotalAngle}x{tailWagMinScale}; ") +
         System.FormattableString.Invariant($"walk {walkClip}; idle {idleClip}; fade {crossFadeTime}/{stopFadeTime}; stand {standOnFourFeet}; motion {idleBreathAngle}/{idleHeadYawAngle}/{idleHeadPitchAngle}/{IdleLength}/{IdleSamples}; ") +
         System.FormattableString.Invariant($"poses {WalkPoses}/{IdlePoses}/{BlendPoses}; split {TailTipMinWeight}/{BodyMaxTailWeight}; ") +
-        System.FormattableString.Invariant($"tail {Adjuster.Limits.BoneCount}/{Adjuster.Limits.CurlPerBone}/{Adjuster.Limits.MaxCurl}; lift {DogTailLimits.MinLift}/{DogTailLimits.MaxLift}/{TailLimitSolver.LiftStep}; ") +
+        System.FormattableString.Invariant($"tail {Adjuster.Tail.Limits.BoneCount}/{Adjuster.Tail.Limits.CurlPerBone}/{Adjuster.Tail.Limits.MaxCurl}; lift {DogTailLimits.MinLift}/{DogTailLimits.MaxLift}/{TailLimitSolver.LiftStep}; ") +
         System.FormattableString.Invariant($"length {DogTailLimits.MaxLength}/{TailLimitSolver.LengthStep}");
 
     private void AddBlend(DogTailClearance built, AnimationClip walk, float walkTime, AnimationClip idle, float idleTime,
@@ -202,18 +202,27 @@ public partial class GlbRuntimeLoader
     }
 
     /// <summary>DogBodyAdjuster.SetValues가 부른다. 안 닿는 값으로 줄이고 흔들기 폭도 정한다 (뼈는 건드리지 않음). 끝날 때까지 기다린다</summary>
-    private DogBodyAdjust LimitTail(DogBodyAdjust wanted)
+    private TailAdjust LimitTail(TailAdjust wanted)
     {
         if (tailSolver == null) return wanted;
         CancelAdjustTask();
-        if (limitInput == null || !limitInput.SameAs(wanted)) UseLimit(wanted, tailSolver.Solve(wanted));
-        else UseLimit(limitInput, limitResult);
+        if (!ReuseLimit(wanted)) UseLimit(wanted, tailSolver.Solve(wanted));
         return limitResult.Value;
     }
 
-    private void UseLimit(DogBodyAdjust input, TailLimitSolver.Result result)
+    private bool HasLimitFor(TailAdjust wanted) => limitInput is { } last && last.SameAs(wanted);
+
+    // 꼬리 값이 마지막 계산과 같으면 (다른 부위만 바꿨거나 끌었다가 되돌림) 그 결과를 흔들기 폭과 거리까지 모두 다시 쓴다
+    private bool ReuseLimit(TailAdjust wanted)
     {
-        limitInput = input.Clone();
+        if (!HasLimitFor(wanted)) return false;
+        UseLimit(wanted, limitResult);
+        return true;
+    }
+
+    private void UseLimit(TailAdjust input, TailLimitSolver.Result result)
+    {
+        limitInput = input;
         limitResult = result;
         tailClosest = result.Closest;
         tailBlocked = result.Blocked;
@@ -222,12 +231,13 @@ public partial class GlbRuntimeLoader
     }
 
     // 끄는 동안의 어림값. 흔들기는 한계를 찾을 때와 같은 가장 작은 폭으로 줄여 둔다 (idle을 다시 만드는 일도 처음 한 번뿐)
-    private DogBodyAdjust PreviewTail(DogBodyAdjust wanted)
+    private TailAdjust PreviewTail(TailAdjust wanted)
     {
         if (tailSolver == null) return wanted;
         CancelAdjustTask();
+        if (ReuseLimit(wanted)) return limitResult.Value;
         autoTailWagScale = tailWagMinScale;
-        return tailSolver.Preview(wanted, Adjuster.Effective);
+        return tailSolver.Preview(wanted, Adjuster.Effective.Tail);
     }
 
     /// <summary>슬라이더를 끄는 동안 부른다: 바로 보여 주기만 하고 무거운 계산은 하지 않는다. 놓으면 CommitAdjust를 부른다</summary>
@@ -237,8 +247,9 @@ public partial class GlbRuntimeLoader
     public void CommitAdjust()
     {
         CancelAdjustTask();
-        if (tailSolver == null) { Adjuster.SetValues(Adjuster.Values); RequestAdjustRefresh(); return; }
-        adjustInput = Adjuster.ClampedValues;
+        adjustInput = Adjuster.ClampedValues.Tail;
+        // 꼬리 값이 마지막 계산과 같으면 SetValues → LimitTail이 그 결과를 다시 쓰므로 뒤에서 계산하지 않는다
+        if (tailSolver == null || HasLimitFor(adjustInput)) { Adjuster.SetValues(Adjuster.Values); RequestAdjustRefresh(); return; }
         adjustCancel = new CancellationTokenSource();
         adjustTask = tailSolver.SolveAsync(adjustInput, adjustCancel.Token);
     }
@@ -246,7 +257,7 @@ public partial class GlbRuntimeLoader
     /// <summary>조절 패널이 열려 있는 동안 부른다. 끌 때 보여 줄 들기별 최대 말림을 뒤에서 미리 구해 둔다</summary>
     public void WarmAdjust()
     {
-        if (tailSolver != null && adjustTask == null) tailSolver.Warm(Adjuster.ClampedValues);
+        if (tailSolver != null && adjustTask == null) tailSolver.Warm(Adjuster.ClampedValues.Tail);
     }
 
     /// <summary>CommitAdjust 계산이 아직 끝나지 않았음</summary>
@@ -271,6 +282,8 @@ public partial class GlbRuntimeLoader
         adjustTask = null;
     }
 
+    // 저장해 둔 한계(limitInput, limitResult)는 몸 모양이 그대로일 때만 맞다. 버리는 곳은 여기 하나로 둔다.
+    // 다리 비율처럼 몸 모양을 바꾸는 조절이 생기면 BuildTailClearance를 다시 불러 여기를 지나게 한다
     private void ClearTailLimit()
     {
         CancelAdjustTask();
@@ -278,6 +291,7 @@ public partial class GlbRuntimeLoader
         tailSolver = null;
         tailClearance = null;
         limitInput = null;
+        limitResult = null;
     }
     private void LogTailClearance(string what)
     {

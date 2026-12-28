@@ -113,7 +113,7 @@ public class DogAdjustPanel : MonoBehaviour, IScreenBlocker
     void DrawContents()
     {
         var adjuster = loader.Adjuster;
-        var limits = adjuster.Limits;
+        var limits = adjuster.Tail.Limits;
         var v = adjuster.Values.Clone();
         bool changed = false;
 
@@ -130,7 +130,7 @@ public class DogAdjustPanel : MonoBehaviour, IScreenBlocker
         GUILayout.BeginHorizontal();
         if (GUILayout.Button("Reset", GUILayout.Height(28f))) { v = new DogBodyAdjust(); changed = true; }
         var rec = loader.RecommendedAdjust;
-        if (GUILayout.Button($"Rec {rec.TailLift:0}/{rec.TailCurl:0}", GUILayout.Height(28f))) { v = rec; changed = true; }
+        if (GUILayout.Button($"Rec {rec.Lift:0}/{rec.Curl:0}", GUILayout.Height(28f))) { v.Tail = rec; changed = true; }
         if (GUILayout.Button("Save", GUILayout.Height(28f))) Save();
         GUILayout.EndHorizontal();
         GUILayout.Label(adjuster.HasUnsavedChanges ? "Not saved" : "Saved");
