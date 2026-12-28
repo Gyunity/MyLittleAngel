@@ -6,7 +6,7 @@ using MyLittleAngel.Creation.UI;
 using UnityEngine;
 using UnityEngine.UI;
 
-public class FloorPlacementUI : MonoBehaviour
+public class FloorPlacementUI : MonoBehaviour, IScreenBlocker
 {
     // 1080 기준 좌표. '내 강아지 만들기' 버튼(아래에서 80~210) 바로 위
     const float RowBottom = 234f, RowHeight = 110f, ButtonWidth = 290f, Gap = 16f, HintHeight = 84f;
@@ -19,6 +19,14 @@ public class FloorPlacementUI : MonoBehaviour
     Text hintText, replaceLabel, areaLabel;
     RectTransform replaceButton, rescanButton, areaButton;
     Rect appliedSafe;
+    ScreenBlockers blockers;
+
+    void OnEnable() => (blockers = ScreenBlockers.FindOrCreate()).Register(this);
+
+    void OnDisable()
+    {
+        if (blockers != null) blockers.Unregister(this);
+    }
 
     public void Bind(TapToPlace owner)
     {
@@ -28,11 +36,11 @@ public class FloorPlacementUI : MonoBehaviour
         Refresh();
     }
 
-    /// <summary>버튼 위를 누름 (바닥 터치로 처리하지 않음). screenPos는 왼쪽 아래 원점</summary>
-    public bool IsPointerOver(Vector2 screenPos)
+    /// <summary>버튼 위를 누름 (바닥 터치로 처리하지 않음). Bind 전에는 버튼이 아직 없다</summary>
+    public bool Blocks(Vector2 screenPos)
     {
         foreach (var b in new[] { replaceButton, rescanButton, areaButton })
-            if (b.gameObject.activeInHierarchy && RectTransformUtility.RectangleContainsScreenPoint(b, screenPos, null)) return true;
+            if (b != null && b.gameObject.activeInHierarchy && RectTransformUtility.RectangleContainsScreenPoint(b, screenPos, null)) return true;
         return false;
     }
 

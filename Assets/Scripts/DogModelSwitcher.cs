@@ -6,7 +6,7 @@ using System.IO;
 using MyLittleAngel.Creation.Pipeline;
 using UnityEngine;
 
-public class DogModelSwitcher : MonoBehaviour
+public class DogModelSwitcher : MonoBehaviour, IScreenBlocker
 {
     [SerializeField] GlbRuntimeLoader loader;
     [Tooltip("화면 오른쪽 위에 모델 전환 버튼을 띄움. 시험이 끝나면 끄고 빌드")]
@@ -19,9 +19,16 @@ public class DogModelSwitcher : MonoBehaviour
     bool panelOpen;
     bool busy;
     string status = "";
+    ScreenBlockers blockers;
 
-    // TapToPlace가 바닥 터치로 처리하기 전에 확인. screenPos는 Input System 좌표(왼쪽 아래 원점)
-    public static bool IsPointerOverPanel(Vector2 screenPos)
+    void OnEnable() => (blockers = ScreenBlockers.FindOrCreate()).Register(this);
+
+    void OnDisable()
+    {
+        if (blockers != null) blockers.Unregister(this);
+    }
+
+    public bool Blocks(Vector2 screenPos)
     {
         if (Time.frameCount - panelFrame > 2) return false;
         return panelScreenRect.Contains(new Vector2(screenPos.x, Screen.height - screenPos.y));
@@ -82,9 +89,9 @@ public class DogModelSwitcher : MonoBehaviour
     void OnGUI()
     {
         if (!showPanel || loader == null) return;
-        // 생성 화면이 열려 있으면 숨김 (IMGUI는 항상 uGUI 위에 그려져 생성 화면 글을 가림). 닫히면 다시 그림.
-        // 그리지 않는 동안 panelFrame이 갱신되지 않아 IsPointerOverPanel은 2프레임 뒤 false가 됨
-        if (MyLittleAngel.Creation.UI.DogCreationUI.IsOpen || PhotoFrameEditor.IsOpen) return;
+        // 전체 화면(생성, 액자)이 열려 있으면 숨김 (IMGUI는 항상 uGUI 위에 그려져 화면 글을 가림). 닫히면 다시 그림.
+        // 그리지 않는 동안 panelFrame이 갱신되지 않아 Blocks는 2프레임 뒤 false가 됨
+        if (blockers.IsFullScreenOpen) return;
 
         float scale = Mathf.Min(Screen.width, Screen.height) / 400f;
         var safe = Screen.safeArea; // 왼쪽 아래 원점

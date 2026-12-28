@@ -4,18 +4,17 @@
 using UnityEngine;
 using UnityEngine.SceneManagement;
 
-public class DogAdjustPanel : MonoBehaviour
+public class DogAdjustPanel : MonoBehaviour, IScreenBlocker
 {
     const float ButtonWidth = 80f, PanelWidth = 250f, PanelHeight = 425f, TestResultHeight = 180f, Margin = 8f;   // 가상 좌표 (짧은 변 400 기준)
-    static Rect panelScreenRect;
-    static int panelFrame = -10;
+    Rect panelScreenRect;
+    int panelFrame = -10;
 
     static DogAdjustPanel instance;
 
-    /// <summary>패널을 펼쳐 꾸미는 중 (방의 강아지가 이때는 돌아다니지 않음)</summary>
-    public static bool IsOpen => instance != null && instance.open;
-
     GlbRuntimeLoader loader;
+    DogWander wander;   // 방에만 있음. 패널을 펼쳐 꾸미는 동안 돌아다니지 않게 한다
+    ScreenBlockers blockers;
     bool open;
     bool refreshNeeded;
     DogFrameTest frameTest;
@@ -35,24 +34,40 @@ public class DogAdjustPanel : MonoBehaviour
 
     static void Create()
     {
-        panelFrame = -10;
         if (instance != null) return;
         var found = FindAnyObjectByType<GlbRuntimeLoader>(FindObjectsInactive.Include);
         if (found == null) return;
         instance = new GameObject("DogAdjustPanel (debug)").AddComponent<DogAdjustPanel>();
         instance.loader = found;
+        instance.wander = FindAnyObjectByType<DogWander>();
     }
 
     void Awake() => frameTest = gameObject.AddComponent<DogFrameTest>();
 
-    // TapToPlace가 바닥 터치로 처리하기 전에 확인. screenPos는 Input System 좌표(왼쪽 아래 원점)
-    public static bool IsPointerOverPanel(Vector2 screenPos) =>
+    void OnEnable() => (blockers = ScreenBlockers.FindOrCreate()).Register(this);
+
+    void OnDisable()
+    {
+        if (blockers != null) blockers.Unregister(this);
+    }
+
+    // 펼친 채 사라져도 강아지가 멈춘 채로 남지 않게
+    void OnDestroy() => SetOpen(false);
+
+    void SetOpen(bool value)
+    {
+        open = value;
+        if (wander != null) wander.Paused = value;
+    }
+
+    // 그려지지 않으면 2프레임 뒤부터 막지 않는다
+    public bool Blocks(Vector2 screenPos) =>
         Time.frameCount - panelFrame <= 2 &&
         panelScreenRect.Contains(new Vector2(screenPos.x, Screen.height - screenPos.y));
 
     void OnGUI()
     {
-        if (loader == null || !loader.IsLoaded || MyLittleAngel.Creation.UI.DogCreationUI.IsOpen || PhotoFrameEditor.IsOpen) return;
+        if (loader == null || !loader.IsLoaded || blockers.IsFullScreenOpen) return;
 
         float scale = Mathf.Min(Screen.width, Screen.height) / 400f;
         var safe = Screen.safeArea; // 왼쪽 아래 원점
@@ -78,7 +93,7 @@ public class DogAdjustPanel : MonoBehaviour
         var oldMatrix = GUI.matrix;
         GUI.matrix = Matrix4x4.Scale(new Vector3(scale, scale, 1f));
         GUILayout.BeginArea(rect, GUI.skin.box);
-        if (GUILayout.Button(open ? "Close" : "Adjust", GUILayout.Height(28f))) open = !open;
+        if (GUILayout.Button(open ? "Close" : "Adjust", GUILayout.Height(28f))) SetOpen(!open);
         else if (open) DrawContents();
         GUILayout.EndArea();
         GUI.matrix = oldMatrix;

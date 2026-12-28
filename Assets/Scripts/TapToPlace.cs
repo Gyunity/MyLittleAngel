@@ -30,6 +30,7 @@ public class TapToPlace : MonoBehaviour
     DogWalker walker;
     FloorPlacementUI ui;
     SpaceSwitchButton toRoom;
+    ScreenBlockers blockers;
     Material planeMaterial;
 
     public bool IsReady => dog.IsLoaded;
@@ -51,6 +52,7 @@ public class TapToPlace : MonoBehaviour
 
     private void Awake()
     {
+        blockers = ScreenBlockers.FindOrCreate();
         ui = gameObject.AddComponent<FloorPlacementUI>();
         ui.Bind(this);
         toRoom = gameObject.AddComponent<SpaceSwitchButton>();
@@ -171,13 +173,8 @@ public class TapToPlace : MonoBehaviour
         var pointer = Pointer.current;
         if (pointer == null || !pointer.press.wasPressedThisFrame) return;
         var screenPos = pointer.position.ReadValue();
-        // 그림자 조절 패널을 누른 건 바닥 터치로 처리하지 않음
-        if (DogGroundShadow.IsPointerOverTuningPanel(screenPos)) return;
-        if (DogModelSwitcher.IsPointerOverPanel(screenPos)) return;
-        if (DogAdjustPanel.IsPointerOverPanel(screenPos)) return;
-        // 생성 화면(열려 있으면 화면 전체, 닫혀 있으면 '내 강아지 만들기' 버튼)을 누른 것도 바닥 터치가 아님
-        if (MyLittleAngel.Creation.UI.DogCreationUI.IsPointerOverUI(screenPos)) return;
-        if (ui.IsPointerOver(screenPos) || toRoom.IsPointerOver(screenPos)) return;
+        // 버튼, 디버그 패널, 생성 화면을 누른 건 바닥 터치로 처리하지 않음
+        if (blockers.IsBlocked(screenPos)) return;
         if (!TryGetFloor(screenPos, out var pose)) return;
 
         if (logTaps) LogTap(pose.position);

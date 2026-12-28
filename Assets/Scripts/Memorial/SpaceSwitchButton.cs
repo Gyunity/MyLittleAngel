@@ -4,7 +4,7 @@ using MyLittleAngel.Creation.UI;
 using UnityEngine;
 using UnityEngine.UI;
 
-public class SpaceSwitchButton : MonoBehaviour
+public class SpaceSwitchButton : MonoBehaviour, IScreenBlocker
 {
     static readonly Color ButtonColor = new(0.97f, 0.96f, 0.94f, 0.92f);
     static readonly Color Ink = new(0.16f, 0.15f, 0.14f, 1f);
@@ -14,6 +14,14 @@ public class SpaceSwitchButton : MonoBehaviour
     RectTransform safeRoot, buttonRect, hint;
     Button button;
     Rect appliedSafe;
+    ScreenBlockers blockers;
+
+    void OnEnable() => (blockers = ScreenBlockers.FindOrCreate()).Register(this);
+
+    void OnDisable()
+    {
+        if (blockers != null) blockers.Unregister(this);
+    }
 
     /// <param name="loadingHint">강아지를 불러오는 동안 화면 가운데 아래에 보일 안내. 없으면 null</param>
     public void Bind(GlbRuntimeLoader loader, string label, string scene, string loadingHint = null)
@@ -57,8 +65,8 @@ public class SpaceSwitchButton : MonoBehaviour
         Refresh();
     }
 
-    /// <summary>버튼 위를 누름 (바닥 터치로 처리하지 않음). screenPos는 왼쪽 아래 원점</summary>
-    public bool IsPointerOver(Vector2 screenPos) => RectTransformUtility.RectangleContainsScreenPoint(buttonRect, screenPos, null);
+    /// <summary>버튼 위를 누름 (바닥 터치로 처리하지 않음). Bind 전에는 버튼이 아직 없다</summary>
+    public bool Blocks(Vector2 screenPos) => buttonRect != null && RectTransformUtility.RectangleContainsScreenPoint(buttonRect, screenPos, null);
 
     void LateUpdate() => Refresh();
 

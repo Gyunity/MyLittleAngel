@@ -19,6 +19,8 @@ public class DogWander : MonoBehaviour
     /// <summary>강아지 원점에서 몸(꼬리 포함) 끝까지의 수평 거리 + 여유. 어느 쪽으로 돌아도 벽에 닿지 않는 거리</summary>
     public float Radius { get; private set; }
     public bool IsWalking => walker != null && walker.IsMoving;
+    /// <summary>스스로 돌아다니지 않음 (꾸미는 동안). 부르면 온다. 모델을 다시 불러와도(End/Begin) 유지된다</summary>
+    public bool Paused { get; set; }
 
     /// <summary>강아지를 불러온 뒤에 부른다. 다시 불러온 뒤에도 다시 부른다</summary>
     public void Begin(Transform dogRoot, GlbRuntimeLoader loader, WalkArea walkArea)
@@ -74,8 +76,7 @@ public class DogWander : MonoBehaviour
         root.position = area.Clamp(root.position, Radius);
         if (walker.IsMoving) return;
         if (wasWalking) rest = Random.Range(restMin, restMax);
-        // 꾸미는 동안에는 가만히 (부르면 온다)
-        if (DogAdjustPanel.IsOpen) return;
+        if (Paused) return;
 
         rest -= Time.deltaTime;
         if (rest > 0f) return;

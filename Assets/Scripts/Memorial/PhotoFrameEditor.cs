@@ -9,7 +9,7 @@ using UnityEngine.EventSystems;
 using UnityEngine.InputSystem;
 using UnityEngine.UI;
 
-public class PhotoFrameEditor : MonoBehaviour
+public class PhotoFrameEditor : MonoBehaviour, IScreenBlocker
 {
     static readonly Color Bg = new(0.97f, 0.96f, 0.94f, 1f);
     static readonly Color Ink = new(0.16f, 0.15f, 0.14f, 1f);
@@ -18,10 +18,10 @@ public class PhotoFrameEditor : MonoBehaviour
     static readonly Color Secondary = new(0.87f, 0.85f, 0.82f, 1f);
     static readonly Color Shade = new(0f, 0f, 0f, 0.55f);
 
-    static PhotoFrameEditor instance;
-    /// <summary>열려 있음 (화면 전체를 덮음). IMGUI 디버그 패널은 이때 숨는다</summary>
-    public static bool IsOpen => instance != null && instance.item != null;
+    /// <summary>열려 있음 (화면 전체를 덮음)</summary>
+    public bool IsFullScreen => item != null;
 
+    ScreenBlockers blockers;
     GameObject canvas;
     RectTransform safeRoot, area, picture, photo, cropBox;
     readonly RectTransform[] shades = new RectTransform[4];
@@ -45,7 +45,12 @@ public class PhotoFrameEditor : MonoBehaviour
     public Rect Crop => crop;
     public RectTransform Picture => picture;
 
-    void Awake() => instance = this;
+    void OnEnable() => (blockers = ScreenBlockers.FindOrCreate()).Register(this);
+
+    void OnDisable()
+    {
+        if (blockers != null) blockers.Unregister(this);
+    }
 
     /// <param name="onSaved">저장한 뒤 (방을 다시 그림)</param>
     public void Open(MemorialItem photoItem, MemorialData memorial, string model, Action onSaved)
@@ -158,11 +163,7 @@ public class PhotoFrameEditor : MonoBehaviour
         texture = null;
     }
 
-    void OnDestroy()
-    {
-        ClearTexture();
-        if (instance == this) instance = null;
-    }
+    void OnDestroy() => ClearTexture();
 
     void Update()
     {

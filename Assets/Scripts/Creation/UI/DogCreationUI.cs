@@ -15,7 +15,7 @@ using UnityEngine.UI;
 
 namespace MyLittleAngel.Creation.UI
 {
-    public class DogCreationUI : MonoBehaviour
+    public class DogCreationUI : MonoBehaviour, IScreenBlocker
     {
         [Tooltip("비우면 KoreanFonts.Regular (Noto Sans KR Regular)")]
         [SerializeField] Font font;
@@ -54,19 +54,26 @@ namespace MyLittleAngel.Creation.UI
         InputField heightInput;
         readonly List<Texture2D> textures = new();
 
-        /// <summary>생성 화면이 열려 있음 (화면 전체를 덮음). DogModelSwitcher가 이때 패널을 숨김</summary>
+        ScreenBlockers blockers;
+
+        /// <summary>생성 화면이 열려 있음. 터치를 가리는지는 ScreenBlockers에 묻는다</summary>
         public static bool IsOpen => instance != null && instance.isActiveAndEnabled && instance.open;
 
         /// <summary>강아지를 만드는 중 (씬을 옮기면 끊기므로 막음)</summary>
         public static bool IsBusy => instance != null && instance.flow != null && instance.flow.Busy;
 
-        /// <summary>TapToPlace가 바닥 터치로 처리하기 전에 확인. screenPos는 Input System 좌표(왼쪽 아래 원점)</summary>
-        public static bool IsPointerOverUI(Vector2 screenPos)
+        public bool IsFullScreen => open;
+
+        /// <summary>닫혀 있을 때의 '내 강아지 만들기' 버튼 (열려 있으면 IsFullScreen)</summary>
+        public bool Blocks(Vector2 screenPos) =>
+            openButton != null && openButton.gameObject.activeInHierarchy
+            && RectTransformUtility.RectangleContainsScreenPoint(openButton, screenPos, null);
+
+        void OnEnable() => (blockers = ScreenBlockers.FindOrCreate()).Register(this);
+
+        void OnDisable()
         {
-            if (instance == null || !instance.isActiveAndEnabled) return false;
-            if (instance.open) return true; // 화면을 덮고 있음
-            return instance.openButton != null && instance.openButton.gameObject.activeInHierarchy
-                   && RectTransformUtility.RectangleContainsScreenPoint(instance.openButton, screenPos, null);
+            if (blockers != null) blockers.Unregister(this);
         }
 
         void Awake()

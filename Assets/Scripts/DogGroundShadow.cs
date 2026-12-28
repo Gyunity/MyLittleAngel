@@ -6,7 +6,7 @@ using UnityEngine;
 // - (선택) 발마다 작은 블롭: 발 본을 따라가고, 발이 들리면 옅어지면서 커진다
 // 그림자는 항상 바닥 높이(groundRoot의 y)에 그려지므로 발에 붙어 보인다.
 // DogRoot에 붙이는 것을 권장 (DogRoot가 꺼지면 그림자도 같이 꺼짐).
-public class DogGroundShadow : MonoBehaviour
+public class DogGroundShadow : MonoBehaviour, IScreenBlocker
 {
     [SerializeField] GlbRuntimeLoader dog;
     [Tooltip("바닥 높이 기준. 비워두면 이 컴포넌트가 붙은 Transform (DogRoot에 붙였다면 DogRoot)")]
@@ -346,9 +346,16 @@ public class DogGroundShadow : MonoBehaviour
     bool panelOpen;
     bool panelChanged;
     Vector2 panelScroll;
+    ScreenBlockers blockers;
 
-    // TapToPlace가 바닥 터치로 처리하기 전에 확인. screenPos는 Input System 좌표(왼쪽 아래 원점)
-    public static bool IsPointerOverTuningPanel(Vector2 screenPos)
+    void OnEnable() => (blockers = ScreenBlockers.FindOrCreate()).Register(this);
+
+    void OnDisable()
+    {
+        if (blockers != null) blockers.Unregister(this);
+    }
+
+    public bool Blocks(Vector2 screenPos)
     {
         if (Time.frameCount - panelFrame > 2) return false; // 패널이 그려지지 않는 중
         return panelScreenRect.Contains(new Vector2(screenPos.x, Screen.height - screenPos.y));

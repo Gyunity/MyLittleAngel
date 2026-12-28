@@ -29,7 +29,7 @@ public class MemorialSpace : MonoBehaviour
         dogRoot.position = HiddenPosition;
         dog.LoadStarted += OnDogLoadStarted;
         dog.Loaded += OnDogLoaded;
-        orbit.IsBlocked = IsOverUI;
+        orbit.IsBlocked = ScreenBlockers.FindOrCreate().IsBlocked;
         orbit.Tapped += OnTapped;
     }
 
@@ -82,7 +82,4 @@ public class MemorialSpace : MonoBehaviour
         var t = dog.transform;
         return dog.LocalBounds.IntersectRay(new Ray(t.InverseTransformPoint(ray.origin), t.InverseTransformVector(ray.direction)));
     }
-
-    bool IsOverUI(Vector2 screenPos) =>
-        PhotoFrameEditor.IsOpen || toAr.IsPointerOver(screenPos) || DogAdjustPanel.IsPointerOverPanel(screenPos) || DogModelSwitcher.IsPointerOverPanel(screenPos);
 }
