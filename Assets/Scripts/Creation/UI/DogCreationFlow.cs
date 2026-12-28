@@ -40,7 +40,6 @@ namespace MyLittleAngel.Creation.UI
     public class DogCreationFlow : IDisposable
     {
         public const int MaxPhotos = 3;
-        public const float MinShoulderCm = 10f, MaxShoulderCm = 120f;
 
         public static readonly (CreationStep Step, string Label)[] Steps =
         {
@@ -313,7 +312,7 @@ namespace MyLittleAngel.Creation.UI
             error = null;
             if (!float.TryParse((text ?? "").Trim(), System.Globalization.NumberStyles.Float,
                     System.Globalization.CultureInfo.InvariantCulture, out var cm)
-                || float.IsNaN(cm) || cm < MinShoulderCm || cm > MaxShoulderCm)
+                || float.IsNaN(cm) || cm < ShoulderHeightRange.MinCm || cm > ShoulderHeightRange.MaxCm)
             {
                 error = CreationStrings.HeightInvalid;
                 return false;

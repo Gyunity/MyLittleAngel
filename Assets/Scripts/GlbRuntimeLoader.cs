@@ -16,8 +16,6 @@ public partial class GlbRuntimeLoader : MonoBehaviour
     [Tooltip("입력이 없을 때 쓰는 어깨 높이 (cm). 0이면 자동: 기존 크기(전체 bounds 0.5m로 맞추던 크기)일 때의 어깨 높이를 써서 크기가 바뀌지 않음")]
     [SerializeField, Min(0f)] private float defaultShoulderHeightCm = 0f;
     private float autoDefaultShoulderCm;  // 기존 크기일 때의 어깨 높이 (로드 시 계산)
-    private const float MinShoulderCm = 10f;
-    private const float MaxShoulderCm = 110f;
 
     [SerializeField, Range(0f, 1f)] private float normalStrength = 0.3f;
     [Tooltip("비워두면 이름에 'walk'가 들어간 클립, 없으면 첫 번째 클립을 사용")]
@@ -140,7 +138,7 @@ public partial class GlbRuntimeLoader : MonoBehaviour
     public float InputShoulderHeightCm => shoulderHeightCm;
 
     private float EffectiveShoulderCm =>
-        shoulderHeightCm > 0f ? Mathf.Clamp(shoulderHeightCm, MinShoulderCm, MaxShoulderCm) : DefaultShoulderHeightCm;
+        shoulderHeightCm > 0f ? Mathf.Clamp(shoulderHeightCm, ShoulderHeightRange.MinCm, ShoulderHeightRange.MaxCm) : DefaultShoulderHeightCm;
 
     // 기본 모델 (StreamingAssets에서 persistentDataPath로 복사한 파일)
     public string DefaultModelPath => Path.Combine(Application.persistentDataPath, fileName);
@@ -683,7 +681,7 @@ public partial class GlbRuntimeLoader : MonoBehaviour
     {
         float cm = EffectiveShoulderCm;
         if (shoulderHeightCm > 0f && !Mathf.Approximately(cm, shoulderHeightCm))
-            Debug.LogWarning($"[GlbLoader] 어깨 높이 {shoulderHeightCm}cm는 범위({MinShoulderCm}~{MaxShoulderCm}cm) 밖이라 {cm}cm로 맞춥니다");
+            Debug.LogWarning($"[GlbLoader] 어깨 높이 {shoulderHeightCm}cm는 범위({ShoulderHeightRange.MinCm}~{ShoulderHeightRange.MaxCm}cm) 밖이라 {cm}cm로 맞춥니다");
 
         if (hasBase)
         {

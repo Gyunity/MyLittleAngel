@@ -23,7 +23,7 @@ namespace MyLittleAngel.Creation.UI
         public const string HeightGuide = "바닥에서 어깨(앞다리 위 등선)까지의 높이예요. 이 크기로 내 방에 나타나요.";
         public const string HeightPlaceholder = "예: 35";
         public const string HeightUnit = "cm";
-        public const string HeightInvalid = "10~120 사이의 숫자로 적어 주세요";
+        public static readonly string HeightInvalid = $"{ShoulderHeightRange.MinCm}~{ShoulderHeightRange.MaxCm} 사이의 숫자로 적어 주세요";
         public const string StartCreate = "만들기 시작";
 
         // 3. 진행
