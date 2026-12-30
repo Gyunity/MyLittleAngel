@@ -29,9 +29,10 @@ public interface IDogBodyPart
 public class DogBodyAdjuster : MonoBehaviour
 {
     public TailPart Tail { get; } = new();
+    public HeadPart Head { get; } = new();
     private IDogBodyPart[] parts;
     // 덧씌우는 순서. 되돌리기는 반대 순서
-    private IDogBodyPart[] Parts => parts ??= new IDogBodyPart[] { Tail };
+    private IDogBodyPart[] Parts => parts ??= new IDogBodyPart[] { Tail, Head };
 
     /// <summary>고른 값 (제한 걸기 전)</summary>
     public DogBodyAdjust Values { get; private set; } = new();

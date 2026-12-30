@@ -1,4 +1,4 @@
-// 27일차: 부위 조절 디버그 슬라이더 (꼬리 들기·말림·길이). 에디터와 Development Build에서만 스스로 생긴다 (씬 수정 없음).
+// 27일차: 부위 조절 디버그 슬라이더 (꼬리 들기·말림·길이, 머리 크기). 에디터와 Development Build에서만 스스로 생긴다 (씬 수정 없음).
 // 강아지가 꺼져 있어도(배치 전) 보이도록 강아지와 따로 만든 오브젝트에 붙는다.
 // 다른 디버그 패널처럼 IMGUI, 화면 글자는 영어.
 using UnityEngine;
@@ -6,7 +6,7 @@ using UnityEngine.SceneManagement;
 
 public class DogAdjustPanel : MonoBehaviour, IScreenBlocker
 {
-    const float ButtonWidth = 80f, PanelWidth = 250f, PanelHeight = 425f, TestResultHeight = 180f, Margin = 8f;   // 가상 좌표 (짧은 변 400 기준)
+    const float ButtonWidth = 80f, PanelWidth = 250f, PanelHeight = 470f, TestResultHeight = 180f, Margin = 8f;   // 가상 좌표 (짧은 변 400 기준)
     Rect panelScreenRect;
     int panelFrame = -10;
 
@@ -126,6 +126,8 @@ public class DogAdjustPanel : MonoBehaviour, IScreenBlocker
         GUILayout.Label("Tail-body gap: " + (loader.IsAdjustPending || refreshNeeded ? "..." : float.IsNaN(clearance) ? "?" : float.IsInfinity(clearance) ? "OK"
             : $"{clearance * 100f:0.0}%{(loader.TailTooClose ? "  TOO CLOSE" : "")}") +
             (adjuster.IsLimited ? "  (limited)" : ""));
+
+        v.HeadSize = Slider("Head size x", adjuster.Head.CanSize, adjuster.Effective.HeadSize, HeadPart.MinSize, HeadPart.MaxSize, "0.00", v.HeadSize, ref changed);
 
         GUILayout.BeginHorizontal();
         if (GUILayout.Button("Reset", GUILayout.Height(28f))) { v = new DogBodyAdjust(); changed = true; }

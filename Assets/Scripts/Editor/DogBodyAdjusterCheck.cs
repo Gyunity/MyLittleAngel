@@ -47,6 +47,11 @@ public static class DogBodyAdjusterCheck
             ("저장: job.json bodyAdjust / GLB 옆 파일 / 깨진 파일", Storage),
             ("꼬리를 제한하거나 추천값으로 바꿔도 꼬리 아닌 값이 남음", KeepsOtherValues),
             ("저장 키가 그대로이고 예전 파일과 NaN을 읽음", FileFormat),
+            ("머리: 애니메이션이 쓴 크기 x 배율, 범위 0.85~1.2, 다른 뼈는 그대로", HeadScales),
+            ("머리: 기준 뼈 5% 규칙, 다리·꼬리·몸통이 달린 뼈로는 올라가지 않음", HeadBone),
+            ("머리 + 꼬리: 쌓이지 않고, Restore와 Reset 뒤 둘 다 원래 자세", HeadAndTailRestore),
+            ("머리만 바꾸면 꼬리 한계에 넘기는 값과 결과가 그대로", HeadKeepsTailLimit),
+            ("머리 저장: 숫자가 아니면 1, 다른 값과 job은 그대로 읽음", HeadStorage),
         };
         var sb = new StringBuilder("[DogBodyAdjusterCheck]\n");
         bool all = true;
@@ -130,6 +135,8 @@ public static class DogBodyAdjusterCheck
                 Curve("localPosition.x", p.x, p.x); Curve("localPosition.y", p.y, p.y); Curve("localPosition.z", p.z, p.z);
                 Curve("localRotation.x", a.x, b.x); Curve("localRotation.y", a.y, b.y);
                 Curve("localRotation.z", a.z, b.z); Curve("localRotation.w", a.w, b.w);
+                float big = t.name == "head" ? 1.1f : 1f;   // 실제 걷기 클립처럼 머리 크기도 쓴다
+                Curve("localScale.x", 1f, big); Curve("localScale.y", 1f, big); Curve("localScale.z", 1f, big);
                 void Curve(string prop, float from, float to) => clip.SetCurve(path, typeof(Transform), prop,
                     new AnimationCurve(new Keyframe(0, from), new Keyframe(duration * 0.5f, to), new Keyframe(duration, from)));
             }
@@ -406,32 +413,31 @@ public static class DogBodyAdjusterCheck
         return Same("깨진 파일", DogBodyAdjustStore.Load(outside), 0, 0, 1);
     }
 
-    // 다른 부위의 값이 아직 없어 version 칸을 대신 쓴다
     private static string KeepsOtherValues()
     {
         using var rig = new Rig(3);
         rig.Adjuster.Limiter = t => t.WithCurl(10f);
         rig.Adjuster.PreviewLimiter = t => t.WithCurl(20f);
         var v = Adjust(20, 999, 1.2f);
-        v.Version = 7;
+        v.HeadSize = 1.1f;
         rig.Adjuster.SetValues(v);
         string error = First(
-            Near("제한 뒤", rig.Adjuster.Effective.Version, 7), Near("뼈 수 제한만", rig.Adjuster.ClampedValues.Version, 7),
+            Near("제한 뒤 머리", rig.Adjuster.Effective.HeadSize, 1.1f, 0f), Near("뼈 수 제한만 건 머리", rig.Adjuster.ClampedValues.HeadSize, 1.1f, 0f),
             Near("제한한 말림", rig.Adjuster.Effective.TailCurl, 10), Near("고른 말림", rig.Adjuster.Values.TailCurl, 999),
             rig.Adjuster.IsLimited ? null : "줄었는데 IsLimited가 false");
         rig.Adjuster.PreviewValues(v);
         v.Tail = TailAdjust.Recommended(0f);
         return error ?? First(
-            Near("끄는 동안", rig.Adjuster.Effective.Version, 7), Near("끄는 동안 말림", rig.Adjuster.Effective.TailCurl, 20),
-            Near("추천값 뒤", v.Version, 7), Near("추천 말림", v.TailCurl, 123), Near("추천 길이", v.TailLength, 1));
+            Near("끄는 동안 머리", rig.Adjuster.Effective.HeadSize, 1.1f, 0f), Near("끄는 동안 말림", rig.Adjuster.Effective.TailCurl, 20),
+            Near("추천값 뒤 머리", v.HeadSize, 1.1f, 0f), Near("추천 말림", v.TailCurl, 123), Near("추천 길이", v.TailLength, 1));
     }
 
     private static string FileFormat()
     {
         string keys = string.Join(",", JObject.FromObject(Adjust(1, 2, 1.1f)).Properties().Select(p => p.Name));
-        if (keys != "version,tailLift,tailCurl,tailLength") return $"저장 키가 바뀜: {keys}";
+        if (keys != "version,tailLift,tailCurl,tailLength,headSize") return $"저장 키가 바뀜: {keys}";
         var old = JsonConvert.DeserializeObject<DogBodyAdjust>("{\"version\":1,\"tailLift\":40.0,\"tailCurl\":123.0,\"tailLength\":1.1}");
-        string error = First(Near("예전 들기", old.TailLift, 40), Near("예전 말림", old.TailCurl, 123), Near("예전 길이", old.TailLength, 1.1f));
+        string error = First(Near("예전 들기", old.TailLift, 40), Near("예전 말림", old.TailCurl, 123), Near("예전 길이", old.TailLength, 1.1f), Near("예전 머리", old.HeadSize, 1, 0f));
         if (error != null) return error;
 
         // NaN이 있어도 "저장 안 됨"이 뜨지 않고, 조절 없음으로 보인다
@@ -441,5 +447,170 @@ public static class DogBodyAdjusterCheck
         return !float.IsNaN(rig.Adjuster.Values.TailCurl) ? "NaN을 그대로 읽지 않음"
             : rig.Adjuster.HasUnsavedChanges ? "NaN인데 저장 안 됨으로 나옴"
             : rig.Adjuster.IsLimited || rig.Adjuster.IsAdjusted ? "NaN인데 조절이 걸림" : null;
+    }
+
+    // ---------- 머리 ----------
+
+    private static DogBodyAdjust WithHead(DogBodyAdjust v, float size)
+    {
+        v.HeadSize = size;
+        return v;
+    }
+
+    private static string HeadScales()
+    {
+        using var rig = new Rig(3);
+        using var plain = new Rig(3);
+        // (고른 값, 실제로 걸리는 값)
+        foreach (var (chosen, expected) in new[] { (0.85f, 0.85f), (1.2f, 1.2f), (0.1f, 0.85f), (9f, 1.2f), (float.NaN, 1f), (1f, 1f) })
+        {
+            rig.Adjuster.SetValues(WithHead(new DogBodyAdjust(), chosen));
+            for (int f = 0; f < 10; f++)
+            {
+                rig.Frame(0, f * 0.07f);
+                plain.Frame(0, f * 0.07f);
+                for (int i = 0; i < rig.All.Length; i++)
+                {
+                    float want = rig.All[i] == rig.Map.Head ? expected : 1f;
+                    string error = Near($"머리 {chosen}, {f}프레임 {rig.All[i].name} 크기", rig.All[i].localScale.x, plain.All[i].localScale.x * want, 1e-5f);
+                    if (error != null) return error;
+                }
+            }
+            if (rig.Adjuster.IsAdjusted != (expected != 1f)) return $"머리 {chosen}: IsAdjusted가 {rig.Adjuster.IsAdjusted}";
+            if (!rig.Adjuster.Values.HeadSize.Equals(chosen)) return $"고른 값 {chosen}이 {rig.Adjuster.Values.HeadSize}로 바뀜";
+        }
+        return Diff(rig.Pose(), plain.Pose()) != 0f ? "머리 1.0인데 자세가 다름" : null;
+    }
+
+    private static string HeadBone()
+    {
+        // 정점 100개 중 head에 붙은 개수 → 고르는 뼈
+        string Pick(int onHead, Action<Rig, Transform> change = null)
+        {
+            using var rig = new Rig(3);
+            var neck = new GameObject("neck1") { hideFlags = HideFlags.HideAndDontSave }.transform;
+            neck.SetParent(rig.Map.Chest, false);
+            rig.Map.Head.SetParent(neck, true);
+            change?.Invoke(rig, neck);
+            var mesh = new Mesh { hideFlags = HideFlags.HideAndDontSave, vertices = new Vector3[100] };
+            try
+            {
+                // head 정점은 절반만 붙여 "절반 이상" 경계도 본다
+                mesh.boneWeights = Enumerable.Range(0, 100).Select(i => i < onHead
+                    ? new BoneWeight { boneIndex0 = 0, weight0 = 0.5f, boneIndex1 = 1, weight1 = 0.5f }
+                    : new BoneWeight { boneIndex0 = 0, weight0 = 1f }).ToArray();
+                mesh.bindposes = new[] { Matrix4x4.identity, Matrix4x4.identity };
+                var smr = rig.Go.AddComponent<SkinnedMeshRenderer>();
+                smr.sharedMesh = mesh;
+                smr.bones = new[] { rig.Map.Chest, rig.Map.Head };
+                rig.Adjuster.Bind(rig.Map);
+                return rig.Adjuster.Head.Bone.name;
+            }
+            finally { Object.DestroyImmediate(mesh); }
+        }
+        string Want(string what, string actual, string expected) => actual == expected ? null : $"{what}: {actual} (기대 {expected})";
+        string error = First(
+            Want("4%", Pick(4), "neck1"), Want("5%", Pick(5), "head"), Want("30%", Pick(30), "head"),
+            Want("목 아래에 앞다리", Pick(1, (r, neck) => r.Map.FrontLegL.SetParent(neck, true)), "head"),
+            Want("목 아래에 앞발끝", Pick(1, (r, neck) => r.Map.FrontToeR.SetParent(neck, true)), "head"),
+            Want("목 아래에 꼬리", Pick(1, (r, neck) => r.Map.Tail[0].SetParent(neck, true)), "head"),
+            Want("부모가 가슴", Pick(1, (r, neck) => r.Map.Head.SetParent(r.Map.Chest, true)), "head"));
+        if (error != null) return error;
+        // 스킨이 없어 잴 수 없으면 head
+        using var bare = new Rig(3);
+        return Want("스킨 없음", bare.Adjuster.Head.Bone.name, "head");
+    }
+
+    private static string HeadAndTailRestore()
+    {
+        using var rig = new Rig(3);
+        using var once = new Rig(3);
+        using var plain = new Rig(3);
+        var v = WithHead(Adjust(40, 120, 1.3f), 1.2f);
+        rig.Adjuster.SetValues(v);
+        once.Adjuster.SetValues(v);
+        for (int i = 0; i < 3000; i++) rig.Frame(i / 20 % 3, i * 0.016f % 0.7f);
+        rig.Frame(0, 0.21f);
+        once.Frame(0, 0.21f);
+        plain.Frame(0, 0.21f);
+        for (int i = 0; i < 1000; i++) rig.Frame(2, 0f);   // 멈춘 채 1000프레임
+        rig.Adjuster.Apply();                              // 되돌리지 않고 한 번 더
+        float d = Diff(rig.Pose(), once.Pose());
+        if (d != 0f) return $"반복한 뒤 차이 {d}";
+        int head = Array.IndexOf(rig.All, rig.Map.Head), tail = Array.IndexOf(rig.All, rig.Map.Tail[1]);
+        if (rig.All[head].localScale == plain.All[head].localScale || rig.All[tail].localRotation == plain.All[tail].localRotation)
+            return "머리와 꼬리 중 걸리지 않은 부위가 있음";
+
+        rig.Adjuster.Restore();
+        d = Diff(rig.Pose(), plain.Pose());
+        if (d != 0f) return $"Restore 뒤 차이 {d}";
+        rig.Adjuster.Restore();   // 두 번 불러도 그대로
+        d = Diff(rig.Pose(), plain.Pose());
+        if (d != 0f) return $"Restore를 두 번 부른 뒤 차이 {d}";
+
+        rig.Adjuster.Apply();
+        rig.Adjuster.SetValues(new DogBodyAdjust());   // Reset 버튼
+        rig.Frame(2, 0f);
+        d = Diff(rig.Pose(), plain.Pose());
+        return d != 0f ? $"Reset 뒤 차이 {d}" : rig.Adjuster.IsAdjusted ? "Reset 뒤 IsAdjusted가 true" : null;
+    }
+
+    // 실제 앱은 넘겨받은 꼬리 값이 지난번과 같으면 다시 계산하지 않는다 (GlbRuntimeLoader.ReuseLimit)
+    private static string HeadKeepsTailLimit()
+    {
+        using var rig = new Rig(3);
+        var asked = new List<TailAdjust>();
+        rig.Adjuster.Limiter = t => { asked.Add(t); return t.WithCurl(50f); };
+        var v = Adjust(20, 100, 1.1f);
+        rig.Adjuster.SetValues(v);
+        var before = rig.Adjuster.Effective.Tail;
+        foreach (float size in new[] { 0.85f, 1.03f, 1.2f, 1f })
+        {
+            rig.Adjuster.SetValues(WithHead(v, size));
+            if (!rig.Adjuster.Effective.Tail.SameAs(before)) return $"머리 {size}: 꼬리 결과가 바뀜";
+        }
+        return asked.All(t => t.SameAs(asked[0])) ? null : "꼬리 한계에 넘긴 값이 바뀜";
+    }
+
+    private static string HeadStorage()
+    {
+        // 점검용 임시 폴더 (Temp는 저장소에 들어가지 않음)
+        var dir = Path.GetFullPath(Path.Combine(Application.dataPath, "..", "Temp", "DogBodyAdjusterCheckHead"));
+        if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        Directory.CreateDirectory(dir);
+        var outside = Path.Combine(dir, "walking.glb");
+        DogBodyAdjustStore.Save(outside, WithHead(Adjust(20, 100, 1.1f), 0.9f));
+        var job = DogCreationJob.Create(dir);
+        job.PromptVersion = "check";
+        job.Save();
+        DogBodyAdjustStore.Save(job.ModelFile, WithHead(Adjust(20, 100, 1.1f), 1.15f));
+        string error = First(Near("GLB 옆 머리", DogBodyAdjustStore.Load(outside).HeadSize, 0.9f, 0f),
+            Near("job 머리", DogBodyAdjustStore.Load(job.ModelFile).HeadSize, 1.15f, 0f));
+        if (error != null) return error;
+
+        // (파일에 적힌 값, 읽은 값). null은 키가 없음. 범위 밖 숫자는 고른 값 그대로 읽고 쓸 때 자른다
+        foreach (var (text, expected) in new[] { (null, 1f), ("null", 1f), ("\"big\"", 1f), ("true", 1f), ("[1,2]", 1f), ("{\"a\":1}", 1f),
+                     ("NaN", 1f), ("\"NaN\"", 1f), ("1", 1f), ("0.9", 0.9f), ("5", 5f) })
+        {
+            var json = "{\"tailLift\":20.0,\"tailCurl\":100.0" + (text == null ? "" : ",\"headSize\":" + text) + ",\"tailLength\":1.1}";
+            File.WriteAllText(DogBodyAdjustStore.SidecarPath(outside), json);
+            var file = JObject.Parse(File.ReadAllText(job.JobFile));
+            file["bodyAdjust"] = new JRaw(json);
+            File.WriteAllText(job.JobFile, file.ToString());
+            foreach (var path in new[] { outside, job.ModelFile })
+            {
+                var a = DogBodyAdjustStore.Load(path);
+                error = First(Near($"headSize {text ?? "(없음)"}", a.HeadSize, expected, 0f), Near($"headSize {text ?? "(없음)"}일 때 말림", a.TailCurl, 100),
+                    Near($"headSize {text ?? "(없음)"}일 때 길이", a.TailLength, 1.1f));
+                if (error != null) return error;
+            }
+            if (DogCreationJob.Load(job.Dir).PromptVersion != "check") return $"headSize {text}: job의 다른 값이 바뀜";
+        }
+
+        using var rig = new Rig(3);
+        rig.Adjuster.SetValues(WithHead(new DogBodyAdjust(), 1.1f));
+        if (!rig.Adjuster.HasUnsavedChanges) return "머리만 바꿨는데 저장 안 됨이 뜨지 않음";
+        rig.Adjuster.MarkSaved();
+        return rig.Adjuster.HasUnsavedChanges ? "저장했는데 저장 안 됨으로 나옴" : null;
     }
 }

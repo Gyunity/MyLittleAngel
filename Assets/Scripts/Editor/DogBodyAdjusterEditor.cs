@@ -33,6 +33,7 @@ public class DogBodyAdjusterEditor : Editor
             : float.IsInfinity(clearance) ? "충분함" : $"몸 길이의 {clearance * 100f:0.0}%{(loader.TailTooClose ? " (너무 가까움)" : "")}");
         if (adjuster.IsLimited)
             EditorGUILayout.HelpBox($"몸에 닿지 않게 줄였습니다. 고른 값: 들기 {limits.Lift(v.Tail):0}, 말림 {limits.Curl(v.Tail):0}, 길이 {limits.Length(v.Tail):0.00}", MessageType.Info);
+        v.HeadSize = Slider("머리 크기 (배)", adjuster.Head.CanSize, adjuster.Effective.HeadSize, HeadPart.MinSize, HeadPart.MaxSize, v.HeadSize, ref changed);
         if (!loader.isActiveAndEnabled)
             EditorGUILayout.HelpBox("강아지가 꺼져 있습니다. Game 화면에서 바닥을 클릭해 놓으세요", MessageType.Info);
 
