@@ -49,15 +49,18 @@ public class DogAdjustPanel : MonoBehaviour, IScreenBlocker
     void OnDisable()
     {
         if (blockers != null) blockers.Unregister(this);
+        SetOpen(false);   // 펼친 채 꺼지거나 사라져도 강아지가 멈추거나 조절 중인 채로 남지 않게
     }
-
-    // 펼친 채 사라져도 강아지가 멈춘 채로 남지 않게
-    void OnDestroy() => SetOpen(false);
 
     void SetOpen(bool value)
     {
+        if (open == value) return;
         open = value;
         if (wander != null) wander.Paused = value;
+        // 펼친 동안 만진 부위만 바뀌고, 닫으면 입력한 어깨 높이에 맞춘다
+        if (loader == null || loader.Adjuster == null) return;
+        if (value) loader.Adjuster.BeginAdjust();
+        else loader.Adjuster.EndAdjust();
     }
 
     // 그려지지 않으면 2프레임 뒤부터 막지 않는다

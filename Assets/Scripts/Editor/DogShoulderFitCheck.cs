@@ -21,7 +21,7 @@ public static class DogShoulderFitCheck
 
     private static DogBodyAdjust Values(float leg, float head) => new() { LegRatio = leg, HeadSize = head };
 
-    private sealed class ShoulderRig : IDisposable
+    internal sealed class ShoulderRig : IDisposable
     {
         public readonly DogGroundFitCheck.GroundRig Ground = new();
         public readonly float Height;       // 조절하지 않은 어깨 높이 (부모 좌표)

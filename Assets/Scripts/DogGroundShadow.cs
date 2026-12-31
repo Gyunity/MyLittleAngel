@@ -176,7 +176,6 @@ public class DogGroundShadow : MonoBehaviour, IScreenBlocker
         // 발이 닿은 높이 기록은 이전 크기 기준이므로 다시 잼
         foreach (var foot in feet) foot.groundedHeight = float.MaxValue;
         ApplySettings();
-        Debug.Log($"[GroundShadow] 크기 변경 반영: 몸 {bodySize.x * 100f:0.0} x {bodySize.z * 100f:0.0}cm, 높이 {dogHeight * 100f:0.0}cm");
     }
 
     void CreateFootBlobs()

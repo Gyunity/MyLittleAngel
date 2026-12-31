@@ -341,6 +341,7 @@ public partial class GlbRuntimeLoader : MonoBehaviour
         Adjuster.SetValues(DogBodyAdjustStore.Load(LoadedPath));
         Adjuster.MarkSaved();
         if (SelectedDog.TakeUnsaved(LoadedPath) is { } carried) Adjuster.SetValues(carried);
+        Adjuster.FitNow();   // 조절하는 중에 모델을 바꿔도 새 강아지는 맞는 크기로 나온다
         if (Adjuster.IsAdjusted)
         {
             Debug.Log($"[GlbLoader] 저장된 부위 조절 적용: {Adjuster.Describe()}");
@@ -681,7 +682,7 @@ public partial class GlbRuntimeLoader : MonoBehaviour
         // 인스펙터에서 바꾼 꼬리 흔들기 각도/배율을 반영
         if (isLoaded) RebuildProceduralIdleIfChanged();
         // DogBodyAdjuster.Update가 먼저 돌아 지금은 조절 전 자세다
-        if (isLoaded && adjustRefreshPending && !IsWalking) RefreshAdjustedPose();
+        if (isLoaded && adjustRefreshPending && !IsWalking && !Adjuster.IsSettling) RefreshAdjustedPose();
     }
 
     // 어깨 높이(cm)에 맞춰 스케일을 정하고, 가장 낮은 정점이 부모(DogRoot) 원점 높이에 오도록 놓는다
@@ -716,15 +717,13 @@ public partial class GlbRuntimeLoader : MonoBehaviour
             transform.localPosition = -(transform.localRotation * Vector3.Scale(transform.localScale, groundAnchorLocal));
     }
 
-    // 머리나 다리를 바꾸면 바로 크기를 다시 맞춘다. 끄는 동안 매번 불리므로 로그를 남기지 않고,
-    // 눈에 띄지 않는 변화(머리만 바꿀 때)는 놓은 뒤 RefreshAdjustedPose가 알린다
+    // 조절을 끝낸 뒤 크기를 옮기는 동안 매 프레임 불리므로 로그를 남기거나 메모리를 새로 만들지 않는다
     private void OnShoulderScaleChanged()
     {
         if (!hasBase || appliedShoulderCm <= 0f) return;
-        float before = transform.localScale.x;
         PlaceAtShoulder(appliedShoulderCm);
         if (hasMeasurement) UpdateShoulderMarker();
-        if (Mathf.Abs(transform.localScale.x / before - 1f) > 0.005f) SizeChanged?.Invoke();
+        SizeChanged?.Invoke();
     }
 
     // 어깨 측정에 실패했을 때만 쓰는 기존 방식
@@ -1325,7 +1324,10 @@ public partial class GlbRuntimeLoader : MonoBehaviour
         float keep = gizmoShoulderScale / Adjuster.ShoulderScale;
         var shoulder = keep == 1f ? gizmoShoulder : Vector3.LerpUnclamped(gizmoGround, gizmoShoulder, keep);
         shoulderMarker.positionCount = 4;
-        shoulderMarker.SetPositions(new[] { gizmoGround, shoulder, shoulder + sideLocal, shoulder - sideLocal });
+        shoulderMarker.SetPosition(0, gizmoGround);
+        shoulderMarker.SetPosition(1, shoulder);
+        shoulderMarker.SetPosition(2, shoulder + sideLocal);
+        shoulderMarker.SetPosition(3, shoulder - sideLocal);
     }
 
     private void LogCandidateBones(Transform frame, float groundY, System.Func<Vector3, float> along, float centerAlong)

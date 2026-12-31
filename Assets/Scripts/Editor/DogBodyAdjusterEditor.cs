@@ -7,9 +7,28 @@ using UnityEngine;
 public class DogBodyAdjusterEditor : Editor
 {
     private bool refreshNeeded;
+    private bool started;   // 여기서 조절을 시작했음. Adjust 패널이 시작했으면 끝내는 것도 패널에 맡긴다
 
     // Adjust 패널에서 바꾼 값과 거리도 바로 보이게
     public override bool RequiresConstantRepaint() => Application.isPlaying;
+
+    // 다른 오브젝트를 고르면 조절을 끝낸다
+    private void OnDisable()
+    {
+        if (target != null) EndAdjust((DogBodyAdjuster)target);
+    }
+
+    private void EndAdjust(DogBodyAdjuster adjuster)
+    {
+        if (!started) return;
+        started = false;
+        adjuster.EndAdjust();
+        if (!EditorApplication.isPaused) return;
+        // 일시정지 중에는 Update가 돌지 않으므로 바로 맞춘다
+        adjuster.Restore();
+        adjuster.FitNow();
+        adjuster.Apply();
+    }
 
     public override void OnInspectorGUI()
     {
@@ -20,6 +39,7 @@ public class DogBodyAdjusterEditor : Editor
             return;
         }
 
+        started &= adjuster.IsAdjusting;
         var limits = adjuster.Tail.Limits;
         var v = adjuster.Values.Clone();
         bool changed = false;
@@ -49,11 +69,18 @@ public class DogBodyAdjusterEditor : Editor
                 catch (Exception e) { Debug.LogException(e); }
             }
         }
+        using (new EditorGUI.DisabledScope(!started))
+            if (GUILayout.Button(adjuster.IsAdjusting && !started ? "Adjust 패널에서 조절 중 (패널을 닫으면 끝남)" : "조절 끝내기 (어깨 높이 맞추기)")) EndAdjust(adjuster);
         EditorGUILayout.LabelField("저장 상태", adjuster.HasUnsavedChanges ? "저장 안 됨" : "저장됨");
 
         if (changed)
         {
             refreshNeeded = true;
+            if (!adjuster.IsAdjusting)
+            {
+                adjuster.BeginAdjust();
+                started = true;
+            }
             // 일시정지 중에는 Update와 LateUpdate가 돌지 않으므로 바로 계산해서 직접 덧씌운다
             if (EditorApplication.isPaused) { adjuster.SetValues(v); adjuster.Apply(); }
             else loader.PreviewAdjust(v);

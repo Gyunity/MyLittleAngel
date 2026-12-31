@@ -35,9 +35,14 @@ public class DogBodyAdjuster : MonoBehaviour
     public DogGroundFit Ground { get; } = new();
     /// <summary>머리와 다리를 바꿔도 어깨 높이를 지키는 배율. GlbRuntimeLoader가 어깨를 잰 자세에서 재 둔다</summary>
     public DogShoulderFit Shoulder { get; } = new();
-    /// <summary>지금 값에서 몸 전체에 곱할 배율. 머리와 다리가 1이면 1</summary>
+    private readonly DogSizeSession size = new();
+    /// <summary>지금 몸 전체에 곱하는 배율. 머리와 다리가 1이면 1. 조절 중에는 시작할 때 값 그대로다</summary>
     public float ShoulderScale { get; private set; } = 1f;
-    /// <summary>ShoulderScale이 바뀜 (슬라이더를 끄는 동안에도)</summary>
+    /// <summary>BeginAdjust와 EndAdjust 사이</summary>
+    public bool IsAdjusting => size.IsHeld;
+    /// <summary>조절을 끝낸 뒤 입력한 어깨 높이로 옮기는 중</summary>
+    public bool IsSettling => size.IsSettling;
+    /// <summary>ShoulderScale이 바뀜 (조절을 끝낸 뒤 옮기는 동안에는 매 프레임)</summary>
     public event Action ShoulderScaleChanged;
     /// <summary>같은 어깨 높이의 조절하지 않은 강아지와 비교한 보폭. 발은 다리 길이에 비례해 움직이고 몸 전체 배율이 함께 걸린다</summary>
     public float StrideRatio => ShoulderScale * Effective.LegRatio;
@@ -74,6 +79,7 @@ public class DogBodyAdjuster : MonoBehaviour
     {
         Ground.Unbind();
         Shoulder.Clear();
+        size.Clear();
         ShoulderScale = 1f;
         foreach (var p in Parts) p.Unbind();
         Limiter = null;
@@ -108,9 +114,34 @@ public class DogBodyAdjuster : MonoBehaviour
         if (tailLimiter != null) v.Tail = tailLimiter(v.Tail);
         Effective = v;
         foreach (var p in Parts) p.Set(v);
-        float scale = Shoulder.ScaleFor(v);
-        if (scale == ShoulderScale) return;
-        ShoulderScale = scale;
+        size.SetTarget(Shoulder.ScaleFor(v));
+        ApplySize();
+    }
+
+    /// <summary>꾸미기 화면을 열 때 부른다. EndAdjust까지 만진 부위만 바뀌고 몸 크기는 그대로다. 두 번 불러도 된다</summary>
+    public void BeginAdjust() => size.Begin();
+
+    /// <summary>꾸미기 화면을 닫을 때 부른다. 입력한 어깨 높이로 부드럽게 맞춘다. 강아지가 꺼져 있으면 켜질 때 맞는 크기로 나온다</summary>
+    public void EndAdjust() => size.End();
+
+    /// <summary>옮기는 과정 없이 지금 값에 맞는 크기로 바로 바꾼다 (불러온 직후, 일시정지 중)</summary>
+    public void FitNow()
+    {
+        size.FitNow();
+        ApplySize();
+    }
+
+    /// <summary>조절을 끝낸 뒤 크기를 한 프레임만큼 옮긴다. 되돌린 상태에서 부른다: 크기를 바꾼 뒤에 Apply가 발 높이를 재야 발이 뜨지 않는다</summary>
+    public void Advance(float deltaTime)
+    {
+        size.Advance(deltaTime);
+        ApplySize();
+    }
+
+    private void ApplySize()
+    {
+        if (size.Scale == ShoulderScale) return;
+        ShoulderScale = size.Scale;
         ShoulderScaleChanged?.Invoke();
     }
 
@@ -133,6 +164,16 @@ public class DogBodyAdjuster : MonoBehaviour
 
     public string Describe() => string.Join(" / ", Array.ConvertAll(Parts, p => p.Describe(Values)));
 
-    private void Update() => Restore();
+    private void OnEnable()
+    {
+        if (size.IsSettling) FitNow();
+    }
+
+    private void Update()
+    {
+        Restore();
+        Advance(Time.deltaTime);
+    }
+
     private void LateUpdate() => Apply();
 }

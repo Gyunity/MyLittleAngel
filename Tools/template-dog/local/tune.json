@@ -1,0 +1,4 @@
+{
+  "all": { "erode": 5, "sharpen": 1.0, "hair": 0.0 },
+  "1": { "link": 0.02, "normal_smooth": 12, "depth_tol": 0.03, "gain": [0.97, 1.03], "sharpen": 1.15, "hair": 0.45 }
+}
