@@ -333,7 +333,12 @@ def body_map(p, s):
     lw = lerp(1.0, min(S[0][1]['legw'] / S[1][1]['legw'], 2.0), s['girth'])
     kl = np.clip((b0 * 1.05 - u) / (b0 * 0.45), 0, 1)
     kl = kl * kl * (3 - 2 * kl)
-    f1 = f1 * (1 - kl) + (c1 + (f - c0) * lw) * kl
+    line, bend = c0, 1.0
+    if TUNE.get('keep_angles'):  # 다리 가운데 선의 앞뒤 꺾임도 다리 길이만큼 줄여 관절 각도를 지킴
+        axis = lambda n: JP[[NAMES.index(q) for q in n][::-1]]
+        h_, f_ = axis(['rearUpr.L', 'rearLwr.L', 'rearHorselink.L', 'rearFoot.L']), axis(['clavicle.L', 'frontLwr.L', 'frontHorselink.L', 'frontFoot.L'])
+        line, bend = np.where(hind, np.interp(u, h_[:, 2], h_[:, 1]), np.interp(u, f_[:, 2], f_[:, 1])), b1 / b0
+    f1 = f1 * (1 - kl) + (c1 + (line - c0) * bend + (f - line) * lw) * kl
     k = np.clip((u - PAW) / (b0 - PAW), 0, 1)
     u1 = np.where(u < PAW, u * paw / PAW, np.where(u < b0, paw + k * (b1 - paw), np.where(u < t0, b1 + (u - b0) / (t0 - b0) * (t1 - b1), t1 + u - t0)))
     # 폭: 정면은 앞쪽 절반, 뒤 그림은 뒤쪽 절반
@@ -589,12 +594,17 @@ def run(name, s):
     ps[..., 1] -= fix[:, None] * HR
     off = np.abs(bottoms(ps) - ground0)[STANCE] * HR / h
     under = float((ground0 - bottoms(ps).min()) * HR / h)
+    # 기준에서 가장 벗어난 발과 그 순간
+    dev = (bottoms(ps) - ground0) * HR / h
+    bad = np.where(STANCE, np.abs(dev), np.maximum(-dev, 0))
+    wf, wk = np.unravel_index(bad.argmax(), bad.shape)
+    worst = {'foot': list(PAWS)[wk], 'key': int(wf), 'off': round(100 * float(dev[wf, wk]), 2)}
     fold = np.array([folded(q) & flat for q in ps])
     rest = folded(raw) & flat
     ln = edge_len(w) / e_base
     more = lambda k: round(100 * float((fold[:, k].mean(1) - base_fold[:, k].mean(1)).max()), 2)
     report[name] = {
-        'strength': s, 'fold_more_percent': more(np.ones(len(PAIRS), bool)), 'fold_parts': {k: more(PPART == k) for k in sorted(set(PPART))},
+        'strength': s, 'worst_foot': worst, 'fold_more_percent': more(np.ones(len(PAIRS), bool)), 'fold_parts': {k: more(PPART == k) for k in sorted(set(PPART))},
         'rest_fold_percent': round(100 * float(rest.mean()), 2),
         'foot_off_max': round(100 * float(off.max()), 2), 'foot_off_before_fix': round(100 * float(before.max()), 2), 'foot_under': round(100 * under, 2),
         'stretch_p95': {k: round(float(np.percentile(ln[EPART == k], 95)), 2) for k in sorted(set(EPART))},
@@ -654,7 +664,7 @@ def save(name, raw, jraw, t, w):
     with open(out + '_rig.json', 'w') as f:
         json.dump({'rest': rest, 'keys': {NAMES[i]: t[i].tolist() for i in range(nb)}}, f)
     # 칠할 때 쓰는 카메라와 점 (Blender 좌표)
-    bl = np.stack([raw[:, 0], -raw[:, 2], raw[:, 1]], 1)
+    bl = np.stack([raw[:, 0], -raw[:, 2], raw[:, 1]], 1) + [ARM_T[0], -ARM_T[2], ARM_T[1]]  # 뼈대가 놓인 높이까지 더해야 Blender에서 보이는 자리
     lo, hi = bl.min(0), bl.max(0)
     mid, ortho = (lo + hi) / 2, float((hi - lo).max() * 1.04)
     k1 = CAM['size'] / ortho

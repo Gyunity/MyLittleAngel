@@ -1,0 +1,10 @@
+# 사진, 모델, 임시 파일은 저장소에 넣지 않는다
+*.[gG][lL][bB]
+*.[jJ][pP][gG]
+*.[jJ][pP][eE][gG]
+*.[pP][nN][gG]
+*.[wW][eE][bB][pP]
+__pycache__/
+
+# 무늬 섞임 검사에 쓰는 단색 그림
+!/local/pink.png

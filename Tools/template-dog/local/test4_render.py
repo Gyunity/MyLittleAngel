@@ -163,6 +163,7 @@ def walk(m):
     print('WALK', json.dumps(rep))
 
 
-for model in JOB['models']:
-    (views if JOB['mode'] == 'views' else walk)(model)
-print('T4_OK')
+if __name__ == '__main__':
+    for model in JOB['models']:
+        (views if JOB['mode'] == 'views' else walk)(model)
+    print('T4_OK')

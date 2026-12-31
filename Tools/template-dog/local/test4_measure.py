@@ -76,6 +76,9 @@ PART[(py < 370) & (px <= 300)] = '이마와 머리 위'
 PART[(px < 125) & (py >= 370)] = '주둥이와 턱'
 PART[(ax > 132) & (py > 290)] = '귀'
 
+if JOB.get('labels'):  # 정점마다 붙인 부위 이름이 있으면 그것을 씀
+    PART = np.load(JOB['labels'])[t[:, 0]].astype(object)
+
 out = {}
 for n, (p, t, keep, head) in data.items():
     tt = [tuple(x) for x in t[:50]]

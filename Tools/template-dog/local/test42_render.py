@@ -9,6 +9,7 @@ import bpy
 import numpy as np
 from mathutils import Vector
 
+sys.dont_write_bytecode = True  # __pycache__를 만들지 않음
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test4_render as T  # noqa: E402
 
@@ -82,7 +83,11 @@ def walk(m):
         old.append(bends(p, tri, pr) < -0.5)
         down.append({k: p[i, 2].min() for k, i in paw.items()})
     ground = np.median([min(d.values()) for d in down])
+    k0 = bpy.data.objects['holder'].scale[0]
     sc, arm, body, cam, sun, frames = start(m['glb'])
+    floor = ground * bpy.data.objects['holder'].scale[0] / k0  # 키가 달라져 확대 비율도 달라지므로 바닥 높이도 맞춤
+    w = m.get('foot')
+    pick = min(range(4), key=lambda i: min(abs(frames[i] - w['key']), 16 - abs(frames[i] - w['key']))) if w else -1
     arm.data.pose_position, info = 'POSE', []
     for i, fr in enumerate(frames):
         sc.frame_set(fr)
@@ -101,11 +106,13 @@ def walk(m):
         feet = {}
         for k, ids in paw.items():
             z = p[ids, 2].min()
-            off = z - ground
+            off = z - floor
             if (down[i][k] < ground + 0.012 and abs(off) > 0.02) or off < -0.02:
                 feet['/'.join(k)] = round(float(off) * 100, 1)
-                if m.get('marks'):
+                if m.get('marks') and not (i == pick and k == (w['foot'][:4], w['foot'][-1])):
                     spots.append((p[ids].mean(0), 0.075))
+            if i == pick and k == (w['foot'][:4], w['foot'][-1]):  # 가장 나쁜 발은 그 순간에 가장 가까운 자세에 표시
+                spots.append((p[ids].mean(0), 0.1))
         side = V3(S, -0.15, 0.1)
         c = T.middle(p, side)
         rings = [ring(sc, cam, at, side, r) for at, r in spots]

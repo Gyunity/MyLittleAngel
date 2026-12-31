@@ -4,5 +4,6 @@
   "refine2": { "steps": 5, "contour": 0.6, "soft": 0.05, "ear_depth": 0.85, "smooth": 3, "brow": 0.7, "gap": 16, "brow_w": 0.5 },
   "easy_points_only": { "steps": 4, "contour": 0.35, "soft": 0.05, "ear_depth": 0.7, "smooth": 3, "shapeOnly": true,
     "skip": ["귀 뒤 아래", "볼 왼쪽", "볼 오른쪽", "주둥이 왼쪽", "주둥이 오른쪽", "귀 붙는 곳 왼쪽", "귀 붙는 곳 오른쪽"] },
-  "dachshund_first": { "smooth": 4, "outline_steps": 3, "soft": 0.25, "ear_wide": 1.9 }
+  "dachshund_first": { "smooth": 4, "outline_steps": 3, "soft": 0.25, "ear_wide": 1.9 },
+  "dachshund_refine1": { "smooth": 4, "outline_steps": 3, "soft": 0.25, "ear_wide": 1.9, "keep_angles": true }
 }
