@@ -99,7 +99,10 @@ public class DogTailClearance
                 TipPoints = points, TipHash = new PointHash(points, safeDistance),
             };
         });
-        foreach (var pose in poseSet.Poses) AddPose(pose);
+        // 자세끼리 관계가 없어 나눠 만든다. 순서는 poseSet과 같다
+        var made = new Pose[poseSet.Poses.Count];
+        Parallel.For(0, made.Length, i => made[i] = CreatePose(poseSet.Poses[i]));
+        poses.AddRange(made);
     }
 
     private bool UsesTail(int skin, BoneWeight w)
@@ -109,8 +112,8 @@ public class DogTailClearance
                (w.weight2 > 0f && map[w.boneIndex2] >= 0) || (w.weight3 > 0f && map[w.boneIndex3] >= 0);
     }
 
-    // 자세마다 꼬리 조절로 움직이지 않는 몸 정점을 미리 계산해 둔다
-    private void AddPose(DogPoseSet.Pose source)
+    // 자세마다 꼬리 조절로 움직이지 않는 몸 정점을 미리 계산해 둔다. 여러 스레드에서 부른다
+    private Pose CreatePose(DogPoseSet.Pose source)
     {
         var fixedMatrix = new Matrix4x4[skins.Length][];
         for (int s = 0; s < skins.Length; s++)
@@ -129,14 +132,13 @@ public class DogTailClearance
         }
         var bodyHash = new PointHash(Points(body), SafeDistance);
         bodyHash.Rebuild();
-        var pose = new Pose
+        return new Pose
         {
             Name = source.Name, IdleWeight = source.IdleWeight, IdleTime = source.IdleTime,
             TailParent = source.TailParent, LocalPos = source.TailPos, LocalScale = source.TailScale, LocalRot = source.TailRot,
             TipFixed = Points(tips), MixedFixed = Points(mixed), Body = bodyHash,
             Floor = SafeDistance,
         };
-        poses.Add(pose);
     }
 
     private static Vector3 Skinned(Matrix4x4[] m, in Skin skin, int i)

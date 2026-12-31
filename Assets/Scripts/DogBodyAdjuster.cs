@@ -54,10 +54,10 @@ public class DogBodyAdjuster : MonoBehaviour
     public DogBodyAdjust Values { get; private set; } = new();
     /// <summary>실제로 거는 값 (부위별 제한과 꼬리-몸 거리 한계를 건 뒤)</summary>
     public DogBodyAdjust Effective { get; private set; } = new();
-    /// <summary>뼈 수 제한을 건 꼬리 값을 받아 더 줄인 값을 돌려준다 (꼬리가 몸에 닿지 않게, GlbRuntimeLoader가 연결). 없으면 그대로</summary>
-    public Func<TailAdjust, TailAdjust> Limiter { private get; set; }
+    /// <summary>부위별 제한을 건 값 전체를 받아 더 줄인 꼬리 값을 돌려준다 (꼬리가 몸에 닿지 않게, GlbRuntimeLoader가 연결). 없으면 그대로</summary>
+    public Func<DogBodyAdjust, TailAdjust> Limiter { private get; set; }
     /// <summary>끄는 동안 쓰는 빠른 어림 제한 (기다리지 않음). 없으면 Limiter를 씀</summary>
-    public Func<TailAdjust, TailAdjust> PreviewLimiter { private get; set; }
+    public Func<DogBodyAdjust, TailAdjust> PreviewLimiter { private get; set; }
     /// <summary>거리 한계 때문에 꼬리가 고른 값보다 줄었음</summary>
     public bool IsLimited => !Effective.Tail.SameAs(Tail.Limits.Clamp(Values.Tail));
     public bool IsAdjusted => Array.Exists(Parts, p => p.IsAdjusted);
@@ -107,11 +107,11 @@ public class DogBodyAdjuster : MonoBehaviour
         }
     }
 
-    private void Set(DogBodyAdjust value, Func<TailAdjust, TailAdjust> tailLimiter)
+    private void Set(DogBodyAdjust value, Func<DogBodyAdjust, TailAdjust> tailLimiter)
     {
         Values = value.Clone();
         var v = ClampedValues;
-        if (tailLimiter != null) v.Tail = tailLimiter(v.Tail);
+        if (tailLimiter != null) v.Tail = tailLimiter(v);
         Effective = v;
         foreach (var p in Parts) p.Set(v);
         size.SetTarget(Shoulder.ScaleFor(v));

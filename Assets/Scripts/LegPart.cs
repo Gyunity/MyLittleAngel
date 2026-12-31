@@ -144,7 +144,7 @@ public sealed class LegPart : IDogBodyPart
         }
     }
 
-    private float ScaleOf(Segment s, float ratio) => 1f + (ratio - 1f) * (s.IsFront ? FrontShare : BackShare);
+    private float ScaleOf(Segment s, float ratio) => LegStretch.Scale(ratio, s.IsFront ? FrontShare : BackShare);
 
     /// <summary>다리 비율이 ratio일 때 bone에 붙은 살의 월드 행렬. 되돌린 자세에서 계산만 하고 뼈와 보조 뼈는 건드리지 않는다. 다리에 달린 뼈가 아니면 false</summary>
     public bool TryStretch(Transform bone, float ratio, out Matrix4x4 world)
@@ -154,14 +154,9 @@ public sealed class LegPart : IDogBodyPart
             var from = segments.Find(s => s.Bone == t);
             var any = from ?? segments.Find(s => s.Next == t);
             if (any == null) continue;
-            // 뼈는 뿌리에서 떨어진 만큼 밀리고, 다리 뼈에 붙은 살은 다음 뼈 쪽으로만 늘어난다
-            float grow = ScaleOf(any, ratio) - 1f;
-            world = Matrix4x4.Translate((t.position - any.Root.position) * grow) * bone.localToWorldMatrix;
-            if (from == null || t != bone) return true;
-            var stretch = Matrix4x4.identity;
-            for (int r = 0; r < 3; r++)
-                for (int c = 0; c < 3; c++) stretch[r, c] += grow * from.Direction[r] * from.Direction[c];
-            world *= stretch;
+            float scale = ScaleOf(any, ratio);
+            world = LegStretch.Move(bone.localToWorldMatrix, t.position, any.Root.position, scale);
+            if (from != null && t == bone) world = LegStretch.Lengthen(world, from.Direction, scale);
             return true;
         }
         world = default;
@@ -169,7 +164,7 @@ public sealed class LegPart : IDogBodyPart
     }
 
     public string Describe(DogBodyAdjust chosen) => CanScale
-        ? $"다리 비율 x{ratio:0.00} (앞 x{1f + (ratio - 1f) * FrontShare:0.00}, 뒤 x{1f + (ratio - 1f) * BackShare:0.00})" : "다리 뼈 없음";
+        ? $"다리 비율 x{ratio:0.00} (앞 x{LegStretch.Scale(ratio, FrontShare):0.00}, 뒤 x{LegStretch.Scale(ratio, BackShare):0.00})" : "다리 뼈 없음";
 
     // 켜면 다리 뼈 자리를 보조 뼈로 바꾼 배열을, 끄면 원래 배열과 범위를 넣는다. 만든 보조 뼈는 다시 켤 때 쓰려고 남겨 둔다
     private void UseHelpers(bool on)

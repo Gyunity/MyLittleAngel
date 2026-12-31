@@ -432,8 +432,8 @@ public static class DogBodyAdjusterCheck
     private static string KeepsOtherValues()
     {
         using var rig = new Rig(3);
-        rig.Adjuster.Limiter = t => t.WithCurl(10f);
-        rig.Adjuster.PreviewLimiter = t => t.WithCurl(20f);
+        rig.Adjuster.Limiter = a => a.Tail.WithCurl(10f);
+        rig.Adjuster.PreviewLimiter = a => a.Tail.WithCurl(20f);
         var v = Adjust(20, 999, 1.2f);
         v.HeadSize = 1.1f;
         rig.Adjuster.SetValues(v);
@@ -576,7 +576,7 @@ public static class DogBodyAdjusterCheck
     {
         using var rig = new Rig(3);
         var asked = new List<TailAdjust>();
-        rig.Adjuster.Limiter = t => { asked.Add(t); return t.WithCurl(50f); };
+        rig.Adjuster.Limiter = a => { asked.Add(a.Tail); return a.Tail.WithCurl(50f); };
         var v = Adjust(20, 100, 1.1f);
         rig.Adjuster.SetValues(v);
         var before = rig.Adjuster.Effective.Tail;

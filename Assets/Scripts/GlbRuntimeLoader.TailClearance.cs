@@ -134,10 +134,10 @@ public partial class GlbRuntimeLoader
     }
 
     // DogBodyAdjuster.SetValues가 부른다 (Limiter). 끝날 때까지 기다린다
-    private TailAdjust LimitTail(TailAdjust wanted) => tailLimiter?.Limit(wanted) ?? wanted;
+    private TailAdjust LimitTail(DogBodyAdjust wanted) => tailLimiter?.Limit(wanted.Tail) ?? wanted.Tail;
 
     // 끄는 동안의 어림값 (PreviewLimiter)
-    private TailAdjust PreviewTail(TailAdjust wanted) => tailLimiter?.Preview(wanted, Adjuster.Effective.Tail) ?? wanted;
+    private TailAdjust PreviewTail(DogBodyAdjust wanted) => tailLimiter?.Preview(wanted.Tail, Adjuster.Effective.Tail) ?? wanted.Tail;
 
     /// <summary>슬라이더를 끄는 동안 부른다: 바로 보여 주기만 하고 무거운 계산은 하지 않는다. 놓으면 CommitAdjust를 부른다</summary>
     public void PreviewAdjust(DogBodyAdjust v) => Adjuster.PreviewValues(v);

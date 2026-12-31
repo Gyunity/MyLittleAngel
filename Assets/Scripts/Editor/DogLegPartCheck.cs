@@ -338,7 +338,7 @@ public static class DogLegPartCheck
     {
         using var rig = new SkinRig();
         var asked = new List<TailAdjust>();
-        rig.Adjuster.Limiter = t => { asked.Add(t); return t.WithCurl(10f); };
+        rig.Adjuster.Limiter = a => { asked.Add(a.Tail); return a.Tail.WithCurl(10f); };
         foreach (float ratio in new[] { 0.8f, 1f, 1.2f })
         {
             rig.Adjuster.SetValues(AllParts(ratio));
