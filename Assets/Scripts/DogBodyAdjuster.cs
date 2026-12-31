@@ -31,6 +31,8 @@ public class DogBodyAdjuster : MonoBehaviour
     public TailPart Tail { get; } = new();
     public HeadPart Head { get; } = new();
     public LegPart Leg { get; } = new();
+    /// <summary>다리를 바꾼 만큼 모델 높이를 되돌린다. GlbRuntimeLoader가 애니메이션을 준비한 뒤 연결한다</summary>
+    public DogGroundFit Ground { get; } = new();
     private IDogBodyPart[] parts;
     // 덧씌우는 순서. 되돌리기는 반대 순서
     private IDogBodyPart[] Parts => parts ??= new IDogBodyPart[] { Tail, Head, Leg };
@@ -62,6 +64,7 @@ public class DogBodyAdjuster : MonoBehaviour
 
     public void Unbind()
     {
+        Ground.Unbind();
         foreach (var p in Parts) p.Unbind();
         Limiter = null;
         PreviewLimiter = null;
@@ -100,6 +103,7 @@ public class DogBodyAdjuster : MonoBehaviour
     /// <summary>덧씌우기 전 값으로 되돌린다. 덧씌우지 않았으면 아무것도 하지 않음</summary>
     public void Restore()
     {
+        Ground.Restore();
         for (int i = Parts.Length - 1; i >= 0; i--) Parts[i].Restore();
     }
 
@@ -107,7 +111,10 @@ public class DogBodyAdjuster : MonoBehaviour
     public void Apply()
     {
         Restore();
+        bool fit = Leg.IsAdjusted && Ground.CanFit;   // 다리가 1.0이면 재지도 옮기지도 않는다
+        if (fit) Ground.Begin();
         foreach (var p in Parts) p.Apply();
+        if (fit) Ground.End();
     }
 
     public string Describe() => string.Join(" / ", Array.ConvertAll(Parts, p => p.Describe(Values)));

@@ -321,6 +321,7 @@ public partial class GlbRuntimeLoader : MonoBehaviour
         if (preAnimRenderers.Length > 0) oldFitBoundsHeight = MeasureFrame.InverseTransformVector(
             new Vector3(0f, GetBounds(preAnimRenderers).size.y, 0f)).magnitude;
         SetupAnimation();
+        Adjuster.Ground.Bind(modelRoot, anim, Legs(), walkClip, idleClip);
         if (logMeasurement) LogModelInfo();
         hasBase = MeasureBase();
         MeasureTailElevation();
@@ -1508,7 +1509,7 @@ public partial class GlbRuntimeLoader : MonoBehaviour
 
     // 화면에 그릴 때 실제로 쓰는 가중치. 품질 설정이 정점당 뼈 2개(Mobile)면 glTFast는 앞 2개만 합 1로 맞추고
     // 나머지는 메시에 그대로 남긴다. 4개를 다 더하면 합이 1을 넘어 크기가 커진다 (12/24 포메 6c5c: 전체 높이 50 → 61)
-    private static BoneWeight RenderedWeights(BoneWeight w, int count)
+    internal static BoneWeight RenderedWeights(BoneWeight w, int count)
     {
         if (count < 4) w.weight3 = 0f;
         if (count < 3) w.weight2 = 0f;

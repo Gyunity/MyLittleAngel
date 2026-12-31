@@ -52,7 +52,7 @@ public static class DogBodyAdjusterCheck
             ("머리 + 꼬리: 쌓이지 않고, Restore와 Reset 뒤 둘 다 원래 자세", HeadAndTailRestore),
             ("머리만 바꾸면 꼬리 한계에 넘기는 값과 결과가 그대로", HeadKeepsTailLimit),
             ("머리 저장: 숫자가 아니면 1, 다른 값과 job은 그대로 읽음", HeadStorage),
-        }.Concat(DogLegPartCheck.Checks);
+        }.Concat(DogLegPartCheck.Checks).Concat(DogGroundFitCheck.Checks);
         var sb = new StringBuilder("[DogBodyAdjusterCheck]\n");
         bool all = true;
         foreach (var (name, body) in checks)
@@ -76,6 +76,8 @@ public static class DogBodyAdjusterCheck
         public readonly DogBoneMap Map;
         public readonly Transform[] All;
         private readonly AnimationClip walk, idle;
+        public AnimationClip Walk => walk;
+        public AnimationClip Idle => idle;
 
         /// <param name="tailUnderRoot">꼬리를 hips가 아니라 root에 붙임 (12/22 v3i2 시험 포메)</param>
         /// <param name="legBones">다리 하나의 뼈 수. 2보다 크면 사이에 방향이 제각각인 뼈를 넣는다</param>

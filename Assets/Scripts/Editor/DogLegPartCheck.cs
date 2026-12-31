@@ -29,7 +29,7 @@ public static class DogLegPartCheck
 
     // ---------- 스킨이 붙은 가짜 강아지 ----------
 
-    private sealed class SkinRig : IDisposable
+    internal sealed class SkinRig : IDisposable
     {
         public readonly Rig Rig;
         public readonly SkinnedMeshRenderer Skin;
