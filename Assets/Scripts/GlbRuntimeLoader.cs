@@ -96,6 +96,7 @@ public partial class GlbRuntimeLoader : MonoBehaviour
     private bool hasMeasurement;
     private Vector3 gizmoGround, gizmoShoulder, gizmoTop;
     private Bounds gizmoSlice;
+    private float gizmoShoulderScale = 1f;   // 잴 때의 Adjuster.ShoulderScale
     private bool gizmoLengthIsX;
     private const string ProceduralIdleClip = "__ProceduralIdle";
     private const float IdleLength = 6f;   // 이 길이 안에서 모든 움직임이 정수 번 반복되어 끊김 없이 루프
@@ -128,6 +129,8 @@ public partial class GlbRuntimeLoader : MonoBehaviour
     // 기본 크기 대비 현재 크기 배율 (1 = 기본 크기). 어깨 측정에 실패해 기존 방식으로 맞춘 경우는 크기를 바꾸지 않으므로 1
     public float SizeRatio => hasBase && appliedShoulderCm > 0f && DefaultShoulderHeightCm > 0f
         ? appliedShoulderCm / DefaultShoulderHeightCm : 1f;
+    // 다리 비율로 달라진 보폭 (1 = 조절 없음)
+    public float StrideRatio => Adjuster != null ? Adjuster.StrideRatio : 1f;
     // 크기(스케일, 위치, LocalBounds)가 바뀐 뒤 호출. 로드 중 첫 적용은 Loaded보다 먼저 온다
     public event System.Action SizeChanged;
 
@@ -309,7 +312,11 @@ public partial class GlbRuntimeLoader : MonoBehaviour
         Debug.Log(BoneMap.Describe());
         CaptureRestLegs();
         // 말림 축을 기본 자세에서 정하므로 애니메이션 준비보다 먼저 연결한다
-        if (Adjuster == null) Adjuster = gameObject.AddComponent<DogBodyAdjuster>();
+        if (Adjuster == null)
+        {
+            Adjuster = gameObject.AddComponent<DogBodyAdjuster>();
+            Adjuster.ShoulderScaleChanged += OnShoulderScaleChanged;
+        }
         Adjuster.Bind(BoneMap);
         Adjuster.Limiter = LimitTail;
         Adjuster.PreviewLimiter = PreviewTail;
@@ -686,11 +693,8 @@ public partial class GlbRuntimeLoader : MonoBehaviour
 
         if (hasBase)
         {
-            transform.localScale = baseScale * (cm / 100f / baseShoulderHeight);
-            if (transform.parent != null)
-                transform.localPosition = -(transform.localRotation * Vector3.Scale(transform.localScale, groundAnchorLocal));
-            else
-                Debug.LogWarning("[GlbLoader] 부모가 없어 바닥 위치를 맞추지 않습니다");
+            PlaceAtShoulder(cm);
+            if (transform.parent == null) Debug.LogWarning("[GlbLoader] 부모가 없어 바닥 위치를 맞추지 않습니다");
             Debug.Log($"[GlbLoader] 크기 적용: 어깨 {cm:0.0}cm ({(shoulderHeightCm > 0f ? "입력값" : "기본값")}), 스케일 {transform.localScale.x:0.#####}" +
                       (SizeIsEstimate ? " [크기 추정값: 어깨를 전체 높이 x 비율로 추정]" : ""));
         }
@@ -703,6 +707,24 @@ public partial class GlbRuntimeLoader : MonoBehaviour
         appliedShoulderCm = cm;
         UpdateLocalBounds();
         SizeChanged?.Invoke();
+    }
+
+    private void PlaceAtShoulder(float cm)
+    {
+        transform.localScale = baseScale * (cm / 100f / baseShoulderHeight * Adjuster.ShoulderScale);
+        if (transform.parent != null)
+            transform.localPosition = -(transform.localRotation * Vector3.Scale(transform.localScale, groundAnchorLocal));
+    }
+
+    // 머리나 다리를 바꾸면 바로 크기를 다시 맞춘다. 끄는 동안 매번 불리므로 로그를 남기지 않고,
+    // 눈에 띄지 않는 변화(머리만 바꿀 때)는 놓은 뒤 RefreshAdjustedPose가 알린다
+    private void OnShoulderScaleChanged()
+    {
+        if (!hasBase || appliedShoulderCm <= 0f) return;
+        float before = transform.localScale.x;
+        PlaceAtShoulder(appliedShoulderCm);
+        if (hasMeasurement) UpdateShoulderMarker();
+        if (Mathf.Abs(transform.localScale.x / before - 1f) > 0.005f) SizeChanged?.Invoke();
     }
 
     // 어깨 측정에 실패했을 때만 쓰는 기존 방식
@@ -812,6 +834,7 @@ public partial class GlbRuntimeLoader : MonoBehaviour
         public string method;         // 어깨 높이를 정한 방식
         public float shoulderY;       // 최종 어깨 높이
         public Vector3 withersPoint;  // 어깨(기갑) 위치 (윗면 위의 점)
+        public Vector3? withersVertex; // 그 높이를 정한 정점의 자리 (전체 높이로 추정했으면 없음)
         public float hipAlong, frontAlong, binSize;
         public Bounds sliceBounds;    // 어깨로 잡은 구간의 몸통 정점 범위 (기즈모용)
         public float Along(Vector3 p) => lengthIsX ? p.x : p.z;
@@ -921,6 +944,8 @@ public partial class GlbRuntimeLoader : MonoBehaviour
         s.method = !float.IsNaN(s.shoulderYStrict) ? "앞다리 위 단면 (엄격, 대체)" : "앞다리 위 단면 (대체)";
         s.shoulderY = fallback;
         s.withersPoint = new Vector3(refP.x, fallback, refP.z);
+        for (int i = 0; i < points.Count && s.withersVertex == null; i++)   // 그 높이의 정점 (목이 굵으면 withersPoint는 몸속일 수 있다)
+            if (points[i].y == fallback && excluded[i] < shoulderExcludeMaxWeight && Mathf.Abs(s.Along(points[i]) - center) <= s.halfWidth) s.withersVertex = points[i];
         s.sliceBounds = sb;
         return true;
     }
@@ -948,6 +973,7 @@ public partial class GlbRuntimeLoader : MonoBehaviour
         int binCount = Mathf.CeilToInt(Mathf.Abs(span) / binSize) + 1;
 
         var top = new float[binCount];
+        var topAt = new int[binCount];
         for (int i = 0; i < binCount; i++) top[i] = float.NaN;
         for (int i = 0; i < s.points.Count; i++)
         {
@@ -955,7 +981,7 @@ public partial class GlbRuntimeLoader : MonoBehaviour
             var p = s.points[i];
             int bi = Mathf.RoundToInt((s.Along(p) - hipAlong) * dir / binSize);
             if (bi < 0 || bi >= binCount) continue;
-            if (float.IsNaN(top[bi]) || p.y > top[bi]) top[bi] = p.y;
+            if (float.IsNaN(top[bi]) || p.y > top[bi]) (top[bi], topAt[bi]) = (p.y, i);
         }
 
         int withers = -1;
@@ -971,6 +997,7 @@ public partial class GlbRuntimeLoader : MonoBehaviour
         s.method = $"등선 꺾임 (기울기 {shoulderNeckSlope:0.0} 초과 직전)";
         s.shoulderY = top[withers];
         s.withersPoint = s.AtAlong(along, top[withers], s.shoulderRef);
+        s.withersVertex = s.points[topAt[withers]];
         s.hipAlong = hipAlong;
         s.frontAlong = frontAlong;
         s.binSize = binSize;
@@ -996,6 +1023,8 @@ public partial class GlbRuntimeLoader : MonoBehaviour
         bool snapped = anim != null && walkClip != null;
         if (snapped) SnapToWalkFirstFrame();
         bool ok = TrySample(out var s) && s.HasShoulder;
+        if (ok) Adjuster.Shoulder.Measure(MeasureFrame, modelRoot, s.points, i => s.excluded[i] < shoulderExcludeMaxWeight,
+            s.withersVertex ?? s.withersPoint, s.BodyLength * 0.02f, s.ShoulderHeight, Adjuster.Head, Adjuster.Leg);
         // 크기는 예전과 같게 걷기 첫 프레임으로 재고, 몸 가운데와 그림자 범위는 멈춘 자세로 잰다
         var stand = s;
         if (ok && HasStandPose)
@@ -1258,6 +1287,7 @@ public partial class GlbRuntimeLoader : MonoBehaviour
             gizmoShoulder = ToLocal(s.withersPoint);
             gizmoTop = ToLocal(new Vector3(vb.center.x, s.topY, vb.center.z));
             gizmoLengthIsX = s.lengthIsX;
+            gizmoShoulderScale = Adjuster.ShoulderScale;
             var size = transform.InverseTransformVector(frame.TransformVector(s.sliceBounds.size));
             gizmoSlice = new Bounds(ToLocal(s.sliceBounds.center), new Vector3(Mathf.Abs(size.x), Mathf.Abs(size.y), Mathf.Abs(size.z)));
             hasMeasurement = true;
@@ -1291,8 +1321,11 @@ public partial class GlbRuntimeLoader : MonoBehaviour
         // 가로선은 몸 옆쪽(좌우)으로 8cm씩 뻗게 해서 몸 밖에서도 보이게 함
         var frame = MeasureFrame;
         var sideLocal = transform.InverseTransformVector((gizmoLengthIsX ? frame.forward : frame.right) * 0.08f);
+        // 선은 몸과 함께 커지므로 배율을 되돌려 입력한 어깨 높이에 둔다
+        float keep = gizmoShoulderScale / Adjuster.ShoulderScale;
+        var shoulder = keep == 1f ? gizmoShoulder : Vector3.LerpUnclamped(gizmoGround, gizmoShoulder, keep);
         shoulderMarker.positionCount = 4;
-        shoulderMarker.SetPositions(new[] { gizmoGround, gizmoShoulder, gizmoShoulder + sideLocal, gizmoShoulder - sideLocal });
+        shoulderMarker.SetPositions(new[] { gizmoGround, shoulder, shoulder + sideLocal, shoulder - sideLocal });
     }
 
     private void LogCandidateBones(Transform frame, float groundY, System.Func<Vector3, float> along, float centerAlong)

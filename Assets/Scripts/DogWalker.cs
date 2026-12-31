@@ -5,7 +5,8 @@ using UnityEngine;
 public class DogWalker
 {
     // 기본 크기 기준. 강아지 키를 바꾸면 dog.SizeRatio만큼 곱해서 써서
-    // 큰 강아지는 더 빨리, 작은 강아지는 더 느리게 걸음 (걷기 애니메이션과 발 미끄러짐이 맞도록)
+    // 큰 강아지는 더 빨리, 작은 강아지는 더 느리게 걸음 (걷기 애니메이션과 발 미끄러짐이 맞도록).
+    // 다리 비율로 달라진 보폭(dog.StrideRatio)은 이동 속도에만 곱한다
     const float MoveSpeed = 0.3f;         // m/s
     const float TurnSpeed = 360f;         // deg/s
     const float ArriveDistance = 0.02f;   // m
@@ -74,7 +75,7 @@ public class DogWalker
 
         var lookRotation = Quaternion.LookRotation(toTarget) * Quaternion.Euler(0f, yawOffset, 0f);
         root.SetPositionAndRotation(
-            Vector3.MoveTowards(position, Target, MoveSpeed * dog.SizeRatio * speedFactor * Time.deltaTime),
+            Vector3.MoveTowards(position, Target, MoveSpeed * dog.SizeRatio * dog.StrideRatio * speedFactor * Time.deltaTime),
             Quaternion.RotateTowards(root.rotation, lookRotation, TurnSpeed * Time.deltaTime));
     }
 }

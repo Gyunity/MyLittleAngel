@@ -19,7 +19,7 @@ public static class DogGroundFitCheck
     };
 
     // 놓은 강아지처럼 높이·방향·크기가 있는 부모 아래에 둔 가짜 강아지
-    private sealed class GroundRig : IDisposable
+    internal sealed class GroundRig : IDisposable
     {
         public readonly DogLegPartCheck.SkinRig Skin = new();
         public readonly Vector3 Home;

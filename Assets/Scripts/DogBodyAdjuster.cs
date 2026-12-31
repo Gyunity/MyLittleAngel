@@ -33,6 +33,14 @@ public class DogBodyAdjuster : MonoBehaviour
     public LegPart Leg { get; } = new();
     /// <summary>다리를 바꾼 만큼 모델 높이를 되돌린다. GlbRuntimeLoader가 애니메이션을 준비한 뒤 연결한다</summary>
     public DogGroundFit Ground { get; } = new();
+    /// <summary>머리와 다리를 바꿔도 어깨 높이를 지키는 배율. GlbRuntimeLoader가 어깨를 잰 자세에서 재 둔다</summary>
+    public DogShoulderFit Shoulder { get; } = new();
+    /// <summary>지금 값에서 몸 전체에 곱할 배율. 머리와 다리가 1이면 1</summary>
+    public float ShoulderScale { get; private set; } = 1f;
+    /// <summary>ShoulderScale이 바뀜 (슬라이더를 끄는 동안에도)</summary>
+    public event Action ShoulderScaleChanged;
+    /// <summary>같은 어깨 높이의 조절하지 않은 강아지와 비교한 보폭. 발은 다리 길이에 비례해 움직이고 몸 전체 배율이 함께 걸린다</summary>
+    public float StrideRatio => ShoulderScale * Effective.LegRatio;
     private IDogBodyPart[] parts;
     // 덧씌우는 순서. 되돌리기는 반대 순서
     private IDogBodyPart[] Parts => parts ??= new IDogBodyPart[] { Tail, Head, Leg };
@@ -65,6 +73,8 @@ public class DogBodyAdjuster : MonoBehaviour
     public void Unbind()
     {
         Ground.Unbind();
+        Shoulder.Clear();
+        ShoulderScale = 1f;
         foreach (var p in Parts) p.Unbind();
         Limiter = null;
         PreviewLimiter = null;
@@ -98,6 +108,10 @@ public class DogBodyAdjuster : MonoBehaviour
         if (tailLimiter != null) v.Tail = tailLimiter(v.Tail);
         Effective = v;
         foreach (var p in Parts) p.Set(v);
+        float scale = Shoulder.ScaleFor(v);
+        if (scale == ShoulderScale) return;
+        ShoulderScale = scale;
+        ShoulderScaleChanged?.Invoke();
     }
 
     /// <summary>덧씌우기 전 값으로 되돌린다. 덧씌우지 않았으면 아무것도 하지 않음</summary>

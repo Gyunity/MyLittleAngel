@@ -18,6 +18,7 @@ public sealed class LegPart : IDogBodyPart
     private sealed class Segment
     {
         public Transform Bone, Next;      // 다리 뼈와 발끝 쪽 다음 뼈
+        public Transform Root;            // 이 다리의 뿌리 뼈
         public Vector3 Direction;         // Bone 로컬에서 Next 쪽
         public bool IsFront;
         public Vector3 SavedPos;          // Next의 덧씌우기 직전 (애니메이션) 값
@@ -52,6 +53,11 @@ public sealed class LegPart : IDogBodyPart
     public static float Snap(float v) =>
         float.IsNaN(v) ? 1f : Mathf.Clamp(Mathf.Round(v * StepsPerOne) / StepsPerOne, MinRatio, MaxRatio);
 
+    /// <summary>고를 수 있는 다리 비율의 수 (0.8, 0.85, ... 1.2)</summary>
+    public const int StepCount = 9;
+    public static int StepOf(float ratio) => Mathf.RoundToInt((ratio - MinRatio) * StepsPerOne);
+    public static float RatioAt(int step) => Snap(MinRatio + (float)step / StepsPerOne);
+
     public void Bind(DogBoneMap map)
     {
         Unbind();
@@ -74,7 +80,7 @@ public sealed class LegPart : IDogBodyPart
         height = 0f;
         if (legRoot == null || toe == null || toe == legRoot || !toe.IsChildOf(legRoot)) return false;
         for (var t = toe; t != legRoot; t = t.parent)
-            segments.Add(new Segment { Bone = t.parent, Next = t, Direction = t.localPosition.normalized, IsFront = isFront });
+            segments.Add(new Segment { Bone = t.parent, Next = t, Root = legRoot, Direction = t.localPosition.normalized, IsFront = isFront });
         height = root.InverseTransformPoint(legRoot.position).y - root.InverseTransformPoint(toe.position).y;
         return true;
     }
@@ -119,7 +125,7 @@ public sealed class LegPart : IDogBodyPart
         foreach (var s in segments)
         {
             if (s.Next == null || s.Outer == null) continue;
-            float scale = 1f + (ratio - 1f) * (s.IsFront ? FrontShare : BackShare);
+            float scale = ScaleOf(s, ratio);
             s.SavedPos = s.Next.localPosition;
             s.Next.localPosition = s.SavedPos * scale;
             s.Outer.localScale = new Vector3(1f, scale, 1f);
@@ -136,6 +142,30 @@ public sealed class LegPart : IDogBodyPart
             if (s.Next != null) s.Next.localPosition = s.SavedPos;
             if (s.Outer != null) s.Outer.localScale = Vector3.one;
         }
+    }
+
+    private float ScaleOf(Segment s, float ratio) => 1f + (ratio - 1f) * (s.IsFront ? FrontShare : BackShare);
+
+    /// <summary>다리 비율이 ratio일 때 bone에 붙은 살의 월드 행렬. 되돌린 자세에서 계산만 하고 뼈와 보조 뼈는 건드리지 않는다. 다리에 달린 뼈가 아니면 false</summary>
+    public bool TryStretch(Transform bone, float ratio, out Matrix4x4 world)
+    {
+        for (var t = bone; t != null && t != root; t = t.parent)
+        {
+            var from = segments.Find(s => s.Bone == t);
+            var any = from ?? segments.Find(s => s.Next == t);
+            if (any == null) continue;
+            // 뼈는 뿌리에서 떨어진 만큼 밀리고, 다리 뼈에 붙은 살은 다음 뼈 쪽으로만 늘어난다
+            float grow = ScaleOf(any, ratio) - 1f;
+            world = Matrix4x4.Translate((t.position - any.Root.position) * grow) * bone.localToWorldMatrix;
+            if (from == null || t != bone) return true;
+            var stretch = Matrix4x4.identity;
+            for (int r = 0; r < 3; r++)
+                for (int c = 0; c < 3; c++) stretch[r, c] += grow * from.Direction[r] * from.Direction[c];
+            world *= stretch;
+            return true;
+        }
+        world = default;
+        return false;
     }
 
     public string Describe(DogBodyAdjust chosen) => CanScale
