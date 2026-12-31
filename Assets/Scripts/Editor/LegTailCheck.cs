@@ -154,11 +154,10 @@ public static class LegTailCheck
         Directory.CreateDirectory(dir);
         File.WriteAllText(model, "model");
         string saved = TailLimitCache.PathFor(model);
-        File.WriteAllText(saved, "keep");
+        File.WriteAllText(saved, "keep");   // 아래에서 만든 계산기가 뒤에서 읽으므로 다시 쓰지 않는다
         using var rig = new TailRig();
         using var limiter = rig.Limiter(new TailLimitCache(model, "check"));
         limiter.Limit(Curled, 1.2f);
-        File.WriteAllText(saved, "keep");
         for (int i = 0; i < 60; i++) { limiter.Warm(Curled, 1.2f); Thread.Sleep(5); }
         limiter.Dispose();
         Thread.Sleep(50);

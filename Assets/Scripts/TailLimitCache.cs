@@ -25,6 +25,10 @@ public sealed class TailLimitCache
         [JsonProperty("cells")] public List<float[]> Cells;
     }
 
+    // 같은 모델을 다시 불러오거나 다리를 1.0으로 되돌리면, 버린 계산기의 쓰기와 새 계산기의 읽기가 겹칠 수 있다.
+    // 파일을 바꿔 넣는 순간에 읽으면 저장된 칸을 못 읽어 처음부터 다시 구하게 되므로 한 번에 하나만 한다. 뒤에서만 기다린다
+    private static readonly object fileAccess = new();
+
     private readonly string modelPath, basis;
     private string modelHash;
 
@@ -54,8 +58,13 @@ public sealed class TailLimitCache
         try
         {
             modelHash = HashModel();
-            if (!File.Exists(FilePath)) return cells;
-            var saved = JsonConvert.DeserializeObject<Saved>(File.ReadAllText(FilePath));
+            string text;
+            lock (fileAccess)
+            {
+                if (!File.Exists(FilePath)) return cells;
+                text = File.ReadAllText(FilePath);
+            }
+            var saved = JsonConvert.DeserializeObject<Saved>(text);
             if (saved?.Cells == null || saved.Model != modelHash || saved.Basis != basis)
             {
                 Debug.Log("[TailLimitCache] 모델이나 계산 기준이 바뀌어 꼬리 한계를 새로 구합니다");
@@ -78,12 +87,16 @@ public sealed class TailLimitCache
     {
         try
         {
-            // 그사이 강아지를 지웠으면 폴더를 되살리지 않는다
-            if (modelHash == null || !File.Exists(modelPath)) return;
+            if (modelHash == null) return;
             var saved = new Saved { Model = modelHash, Basis = basis, Cells = new() };
             foreach (var (key, v) in cells)
                 saved.Cells.Add(new[] { key.lift, key.length, v.Lift, v.Curl, v.Length });
-            AtomicFile.WriteAllText(FilePath, JsonConvert.SerializeObject(saved));
+            string text = JsonConvert.SerializeObject(saved);
+            lock (fileAccess)
+            {
+                // 그사이 강아지를 지웠으면 폴더를 되살리지 않는다
+                if (File.Exists(modelPath)) AtomicFile.WriteAllText(FilePath, text);
+            }
         }
         catch (Exception e) { Debug.LogWarning($"[TailLimitCache] 꼬리 한계를 저장하지 못했습니다 (다음에 다시 구함): {e.Message}"); }
     }

@@ -1,7 +1,9 @@
 // 꼬리 한계(TailLimiter, TailSurface, DogPoseSet) 점검. DogBodyAdjusterCheck가 함께 돌린다 (메뉴 Tools/Dog/부위 조절 점검, 배치도 같음).
 using System;
+using System.IO;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using UnityEngine;
 using static DogBodyAdjusterCheck;
 
@@ -15,6 +17,7 @@ public static class TailLimiterCheck
         ("꼬리 자세: 담은 뒤에 뼈가 움직여도 결과가 같음", PosesAreCopies),
         ("꼬리 한계: 정점 수가 다르거나 꼬리·몸 정점이 없는 모델을 알아냄", CannotMeasure),
         ("꼬리 거리: 한계 계산과 따로 잰 값이 서로 맞음", DirectAgrees),
+        ("꼬리 한계 저장: 쓰는 중에 읽어도 저장된 칸을 모두 읽음", ReadsWhileSaving),
     };
 
     internal const float MinWag = 0.25f;
@@ -165,5 +168,31 @@ public static class TailLimiterCheck
         using var limiter = rig.Limiter(surface, rig.Poses(surface, walk: 1, idle: 0), 0.2f);
         float direct = limiter.MeasureDirect(rig.Skin.Vertices().ToList(), 1f);
         return float.IsInfinity(limiter.Ratio) ? "시험이 잘못됨: 안전 거리보다 멂" : Near("거리 / 몸 길이", direct, limiter.Ratio, 1e-5f);
+    }
+
+    private static string ReadsWhileSaving()
+    {
+        string dir = Path.Combine("Temp", "TailLimiterCheck"), model = Path.Combine(dir, "dog.glb");
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(model, "model");
+        var cells = Enumerable.Range(-4, 17).ToDictionary(i => (i, 10), i => new TailAdjust(i * 5f, 100f, 1f));
+        var writer = new TailLimitCache(model, "check");
+        bool log = Debug.unityLogger.logEnabled;
+        Debug.unityLogger.logEnabled = false;   // 읽을 때마다 나는 로그
+        try
+        {
+            writer.Load();   // 모델을 읽어야 저장할 수 있다
+            writer.Save(cells);
+            var saving = Task.Run(() => { for (int i = 0; i < 100; i++) writer.Save(cells); });
+            int reads = 0, bad = 0;
+            do
+            {
+                reads++;
+                if (new TailLimitCache(model, "check").Load().Count != cells.Count) bad++;
+            } while (!saving.IsCompleted);
+            saving.Wait();
+            return bad > 0 ? $"{reads}번 중 {bad}번 저장된 칸을 읽지 못함" : null;
+        }
+        finally { Debug.unityLogger.logEnabled = log; }
     }
 }
