@@ -1,4 +1,6 @@
 {
   "all": { "erode": 5, "sharpen": 1.0, "hair": 0.0 },
-  "1": { "link": 0.02, "normal_smooth": 12, "depth_tol": 0.03, "gain": [0.97, 1.03], "sharpen": 1.15, "hair": 0.45 }
+  "1": { "link": 0.02, "normal_smooth": 12, "depth_tol": 0.03, "gain": [0.97, 1.03], "sharpen": 1.15, "hair": 0.45 },
+  "refit": { "clean": true, "keep": 0.015, "face_front": 15, "depth_tol": 0.02, "merge": 16 },
+  "refit_dachshund_C": { "note": "닥스훈트 C만 고치기 전 설정. 이유는 REFIT_NOTES.md", "face_front": null, "depth_tol": null, "merge": null }
 }

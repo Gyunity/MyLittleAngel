@@ -1,7 +1,7 @@
 // 27일차: 꼬리가 걷기·멈추기·흔들기 중 어디서든 몸에 닿지 않는 조절값을 찾는다.
 // 불러올 때 여러 자세(걷기, idle, 둘 사이 블렌드)의 몸 정점을 한 번 계산해 두고, 조절값마다 꼬리 정점만 다시 계산해 거리를 잰다.
 // 뼈를 실제로 움직이지 않으므로 걷는 중이나 슬라이더를 끄는 중에도 쓸 수 있다. 좌표는 모두 측정 기준(DogRoot) 로컬.
-// 자세를 만들어 AddPose를 부르는 쪽은 GlbRuntimeLoader.TailClearance.cs
+// 자세는 DogPoseSet에 담긴 뼈 행렬로 받는다. 만드는 쪽은 TailLimiter
 using System;
 using System.Collections.Generic;
 using System.Threading;
@@ -15,7 +15,7 @@ public class DogTailClearance
     {
         public Vector3[] Vertices;
         public BoneWeight[] Weights;   // 화면에 실제로 쓰는 가중치 (합 1)
-        public Transform[] Bones;
+        public Transform[] Bones;      // 꼬리 뼈를 가려내는 데만 쓴다. 자리는 DogPoseSet에서 읽는다
         public Matrix4x4[] Bindposes;
     }
 
@@ -51,7 +51,7 @@ public class DogTailClearance
         public float Floor;                   // 이 자세에서 지켜야 할 거리
     }
 
-    private readonly Transform[] nodes;       // 꼬리 첫 뼈와 자손 전체 (부모가 먼저)
+    // nodes: 꼬리 첫 뼈와 자손 전체 (DogPoseSet.TailNodes)
     private readonly int[] nodeParent;        // nodes 안 부모 번호 (첫 뼈는 -1)
     private readonly int[] nodeTailIndex;     // Tail 안 순번, 아니면 -1
     private readonly Skin[] skins;
@@ -70,17 +70,18 @@ public class DogTailClearance
     public int TipCount => tips.Count;
     public int BodyCount => body.Count + mixed.Count;
 
+    /// <param name="poseSet">잴 자세 (부위 조절 전). 스킨 순서는 skins와 같다</param>
     /// <param name="isTip">잴 꼬리 정점 (skin, 정점 번호)</param>
     /// <param name="isBody">잴 몸 정점</param>
-    public DogTailClearance(Transform[] tail, Skin[] skins, Vector3[] axes, float safeDistance, WagRotation wag,
+    public DogTailClearance(DogPoseSet poseSet, Transform[] tail, Skin[] skins, Vector3[] axes, float safeDistance, WagRotation wag,
         Func<int, int, bool> isTip, Func<int, int, bool> isBody)
     {
         this.skins = skins;
         this.axes = axes;
         this.wag = wag;
         SafeDistance = safeDistance;
-        nodes = tail[0].GetComponentsInChildren<Transform>(true);   // 부모가 항상 먼저 나온다
-        nodeParent = Array.ConvertAll(nodes, t => t == tail[0] ? -1 : Array.IndexOf(nodes, t.parent));
+        var nodes = poseSet.TailNodes;
+        nodeParent = Array.ConvertAll(nodes, t => t == nodes[0] ? -1 : Array.IndexOf(nodes, t.parent));
         nodeTailIndex = Array.ConvertAll(nodes, t => Array.IndexOf(tail, t));
         boneNode = Array.ConvertAll(skins, s => Array.ConvertAll(s.Bones, b => Array.IndexOf(nodes, b)));
         for (int s = 0; s < skins.Length; s++)
@@ -94,10 +95,11 @@ public class DogTailClearance
             var points = new Vector3[tips.Count];
             return new Scratch
             {
-                NodeWorld = new Matrix4x4[nodes.Length], TailMatrix = Array.ConvertAll(boneNode, b => new Matrix4x4[b.Length]),
+                NodeWorld = new Matrix4x4[nodeParent.Length], TailMatrix = Array.ConvertAll(boneNode, b => new Matrix4x4[b.Length]),
                 TipPoints = points, TipHash = new PointHash(points, safeDistance),
             };
         });
+        foreach (var pose in poseSet.Poses) AddPose(pose);
     }
 
     private bool UsesTail(int skin, BoneWeight w)
@@ -107,9 +109,8 @@ public class DogTailClearance
                (w.weight2 > 0f && map[w.boneIndex2] >= 0) || (w.weight3 > 0f && map[w.boneIndex3] >= 0);
     }
 
-    /// <summary>지금 뼈 자세(부위 조절 전)를 잴 자세로 더한다</summary>
-    /// <param name="idleWeight">코드 idle이 섞인 비중. 이때 walkTail은 걷기 쪽 꼬리 회전 (nodes 순서)</param>
-    public void AddPose(string name, Matrix4x4 toFrame, float idleWeight = 0f, float idleTime = 0f, Quaternion[] walkTail = null)
+    // 자세마다 꼬리 조절로 움직이지 않는 몸 정점을 미리 계산해 둔다
+    private void AddPose(DogPoseSet.Pose source)
     {
         var fixedMatrix = new Matrix4x4[skins.Length][];
         for (int s = 0; s < skins.Length; s++)
@@ -117,8 +118,7 @@ public class DogTailClearance
             var skin = skins[s];
             fixedMatrix[s] = new Matrix4x4[skin.Bones.Length];   // 꼬리 뼈는 0 행렬로 두어 더해지지 않게
             for (int b = 0; b < skin.Bones.Length; b++)
-                if (boneNode[s][b] < 0 && skin.Bones[b] != null)
-                    fixedMatrix[s][b] = toFrame * skin.Bones[b].localToWorldMatrix * skin.Bindposes[b];
+                if (boneNode[s][b] < 0) fixedMatrix[s][b] = source.Bones[s][b] * skin.Bindposes[b];
         }
         Vector3[] Points(List<(int skin, int index)> list)
         {
@@ -131,19 +131,13 @@ public class DogTailClearance
         bodyHash.Rebuild();
         var pose = new Pose
         {
-            Name = name, IdleWeight = idleWeight, IdleTime = idleTime,
-            TailParent = toFrame * nodes[0].parent.localToWorldMatrix,
-            LocalPos = Array.ConvertAll(nodes, t => t.localPosition),
-            LocalScale = Array.ConvertAll(nodes, t => t.localScale),
-            LocalRot = walkTail ?? TailRotations(),
+            Name = source.Name, IdleWeight = source.IdleWeight, IdleTime = source.IdleTime,
+            TailParent = source.TailParent, LocalPos = source.TailPos, LocalScale = source.TailScale, LocalRot = source.TailRot,
             TipFixed = Points(tips), MixedFixed = Points(mixed), Body = bodyHash,
             Floor = SafeDistance,
         };
         poses.Add(pose);
     }
-
-    /// <summary>지금 꼬리 뼈들의 로컬 회전 (AddPose의 walkTail용)</summary>
-    public Quaternion[] TailRotations() => Array.ConvertAll(nodes, t => t.localRotation);
 
     private static Vector3 Skinned(Matrix4x4[] m, in Skin skin, int i)
     {

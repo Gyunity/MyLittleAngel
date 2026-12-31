@@ -45,7 +45,6 @@ public partial class GlbRuntimeLoader : MonoBehaviour
     [SerializeField, Range(0f, 1f)] private float tailWagMinScale = 0.25f;
     [Tooltip("디버그: -1이면 자동 (꼬리-등 거리로 정함), 0~1이면 그 배율로 강제. Play 중에 바꾸면 바로 반영")]
     [SerializeField, Range(-1f, 1f)] private float tailWagScaleOverride = -1f;
-    private float autoTailWagScale = 1f;       // 로드할 때 꼬리-등 거리로 정한 배율
     private float builtTailWagAngle = float.NaN; // 지금 idle 클립을 만들 때 쓴 꼬리 전체 각도 (배율 적용 후)
     private float TailWagScale => tailWagScaleOverride >= 0f ? Mathf.Clamp01(tailWagScaleOverride) : autoTailWagScale;
     private float EffectiveTailWagAngle => idleTailWagTotalAngle * TailWagScale;
@@ -114,9 +113,6 @@ public partial class GlbRuntimeLoader : MonoBehaviour
     // 부위 조절 (꼬리 들기·말림·길이). 첫 로드 때 이 오브젝트에 붙이고, 모델마다 다시 연결한다
     public DogBodyAdjuster Adjuster { get; private set; }
     private bool adjustRefreshPending;
-    // 걷기·멈추기·흔들기 모든 자세의 꼬리-몸 최소 거리 / 몸 길이. 안전 거리보다 멀면 무한대, 재지 못했으면 NaN
-    public float TailClearanceRatio { get; private set; } = float.NaN;
-    public bool TailTooClose => TailClearanceRatio < tailClearanceSafeRatio;
     // 디버그: 측정과 발 그림자에서 BoneMap을 쓰지 않음 (DogGroundShadow도 따름)
     public bool IgnoreBoneMap => debugIgnoreBoneMap;
     // 어깨 높이를 재지 못해 전체 높이 x 비율로 추정했으면 true (6일차 UI "크기 추정값" 표시용)
@@ -268,7 +264,6 @@ public partial class GlbRuntimeLoader : MonoBehaviour
         if (Adjuster != null) Adjuster.Unbind();
         adjustRefreshPending = false;
         ClearTailLimit();
-        TailClearanceRatio = float.NaN;
         if (modelRoot != null)
         {
             // Destroy는 프레임 끝에 일어나므로, 같은 프레임의 검색에 걸리지 않도록 먼저 떼어 끈다
@@ -292,7 +287,6 @@ public partial class GlbRuntimeLoader : MonoBehaviour
         hasBase = false;
         fallbackApplied = false;
         SizeIsEstimate = false;
-        autoTailWagScale = 1f;
         builtTailWagAngle = float.NaN;
         anim = null;
         firstClip = walkClip = idleClip = null;
@@ -1078,7 +1072,7 @@ public partial class GlbRuntimeLoader : MonoBehaviour
         var b = new Bounds();
         for (int i = 0; i < s.points.Count; i++)
         {
-            if (s.tailW[i] >= BodyMaxTailWeight) continue;
+            if (s.tailW[i] >= TailSurface.BodyMaxTailWeight) continue;
             if (!init) { b = new Bounds(s.points[i], Vector3.zero); init = true; }
             else b.Encapsulate(s.points[i]);
         }
@@ -1102,14 +1096,6 @@ public partial class GlbRuntimeLoader : MonoBehaviour
         return result;
     }
 
-    // 꼬리 끝 정점 / 몸 정점 판정 기준.
-    // 꼬리 끝이 등에 붙은 모델(Meshy)은 붙은 부분의 메시가 하나로 이어져 있고 그 띠의 정점은 꼬리와 몸 가중치가 섞여 있다.
-    // 예전 기준(끝 뼈 0.5 이상 vs 꼬리 0.01 미만)은 이 띠를 양쪽에서 모두 빼서 붙어 있어도 3.6cm로 나왔다 (12/10 Play).
-    // 지금 기준: 꼬리 끝 쪽 마디(마지막 2개) 가중치 0.5 이상 vs 꼬리 가중치 0.5 미만 = 각 정점을 더 많이 따르는 쪽으로 나눔.
-    // GLB 바인드 포즈 분석: Meshy 0.4% (붙음), SampleDog 11.2% (떨어짐)
-    private const float TailTipMinWeight = 0.5f;
-    private const float BodyMaxTailWeight = 0.5f;
-
     // 몸 앞 방향 (MeasureFrame 로컬, 수평 단위 벡터): hips→chest. 둘 중 하나가 없으면 몸 길이 축의 + 방향
     private Vector3 BodyForward(SizeSample s)
     {
@@ -1120,51 +1106,6 @@ public partial class GlbRuntimeLoader : MonoBehaviour
         fwd.y = 0f;
         if (fwd.sqrMagnitude < 1e-10f) fwd = s.lengthIsX ? Vector3.right : Vector3.forward;
         return fwd.normalized;
-    }
-
-    // a의 점과 b의 점 사이 최소 거리. b를 cell 크기 격자에 넣고 a의 각 점 주변을 고리 모양으로 넓혀 가며 찾는다 (정확한 값).
-    // maxRings 고리 안에 없으면 beyond = true이고 (maxRings - 1) x cell을 돌려준다 (실제 거리는 그 이상)
-    // bestA, bestB: 가장 가까운 쌍의 a, b 안 인덱스 (beyond여도 찾은 것 중 가장 가까운 쌍, 하나도 못 찾으면 -1)
-    private static float NearestDistance(List<Vector3> a, List<Vector3> b, float cell, int maxRings, out bool beyond, out int bestA, out int bestB)
-    {
-        var grid = new Dictionary<Vector3Int, List<int>>();
-        Vector3Int Key(Vector3 p) => new(Mathf.FloorToInt(p.x / cell), Mathf.FloorToInt(p.y / cell), Mathf.FloorToInt(p.z / cell));
-        for (int i = 0; i < b.Count; i++)
-        {
-            var k = Key(b[i]);
-            if (!grid.TryGetValue(k, out var list)) grid[k] = list = new List<int>();
-            list.Add(i);
-        }
-
-        float bestSq = float.MaxValue;
-        bestA = bestB = -1;
-        for (int ai = 0; ai < a.Count; ai++)
-        {
-            var p = a[ai];
-            var c = Key(p);
-            for (int r = 0; r <= maxRings; r++)
-            {
-                // r번째 고리의 점은 적어도 (r - 1) x cell 떨어져 있다. 이미 찾은 값보다 멀면 더 볼 필요 없음
-                float lower = Mathf.Max(0, r - 1) * cell;
-                if (lower * lower >= bestSq) break;
-                for (int x = -r; x <= r; x++)
-                for (int y = -r; y <= r; y++)
-                for (int z = -r; z <= r; z++)
-                {
-                    if (Mathf.Max(Mathf.Abs(x), Mathf.Max(Mathf.Abs(y), Mathf.Abs(z))) != r) continue; // 고리 테두리만
-                    if (!grid.TryGetValue(new Vector3Int(c.x + x, c.y + y, c.z + z), out var list)) continue;
-                    foreach (var bi in list)
-                    {
-                        float d = (p - b[bi]).sqrMagnitude;
-                        if (d < bestSq) { bestSq = d; bestA = ai; bestB = bi; }
-                    }
-                }
-            }
-        }
-        // 고리 maxRings까지 다 봤으므로 (maxRings - 1) x cell 안의 점은 모두 확인됨. 그 안에 없으면 그 이상
-        float limit = (maxRings - 1) * cell;
-        beyond = bestSq > limit * limit;
-        return beyond ? limit : Mathf.Sqrt(bestSq);
     }
 
     [ContextMenu("크기 측정 로그 출력 (현재 자세)")]
@@ -1449,7 +1390,7 @@ public partial class GlbRuntimeLoader : MonoBehaviour
         return result;
     }
 
-    private static Mesh GetSourceMesh(Renderer r)
+    internal static Mesh GetSourceMesh(Renderer r)
     {
         if (r is SkinnedMeshRenderer smr) return smr.sharedMesh;
         return r.TryGetComponent<MeshFilter>(out var mf) ? mf.sharedMesh : null;

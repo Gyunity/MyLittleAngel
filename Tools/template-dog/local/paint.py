@@ -192,13 +192,30 @@ def on_texels(a):
 
 TP, TN, TT = on_texels(P), on_texels(NV), on_texels(TV)
 TN /= np.maximum(np.linalg.norm(TN, axis=1), 1e-9)[:, None]
-mat = body.data.materials[0].node_tree
-base = next(l.from_node.image for n in mat.nodes if n.type == 'BSDF_PRINCIPLED' for l in n.inputs['Base Color'].links)
-if base.size[0] != N:
-    base.scale(N, N)
-TPL = load_image(base)[..., :3]
-TL = TPL.mean(-1)
-DETAIL = np.clip(TL / np.maximum(masked_blur(TL, MASK, 7), 0.02), 0.7, 1.12)[MASK]  # 틀의 잔털 결만
+CLEAN = TUNE.get('clean', False)  # 틀의 색 그림을 읽지도 않음
+if CLEAN:
+    # 코드로 만든 잔무늬: 3차원 난수 칸을 부드럽게 이은 값
+    LAT = np.random.default_rng(1).random((64, 64, 64), dtype=np.float32)
+
+    def noise(p):
+        i = np.floor(p).astype(np.int64)
+        f = p - i
+        f, out = f * f * (3 - 2 * f), 0
+        for k in range(8):
+            o = np.array([k & 1, k >> 1 & 1, k >> 2 & 1])
+            n = (i + o) % 64
+            out = out + np.where(o, f, 1 - f).prod(1) * LAT[n[:, 0], n[:, 1], n[:, 2]]
+        return out
+
+    DETAIL = 1 + TUNE.get('grain', 0.14) * (noise(TP * 260) * 0.6 + noise(TP * 520 + 7) * 0.4 - 0.5)
+else:
+    mat = body.data.materials[0].node_tree
+    base = next(l.from_node.image for n in mat.nodes if n.type == 'BSDF_PRINCIPLED' for l in n.inputs['Base Color'].links)
+    if base.size[0] != N:
+        base.scale(N, N)
+    TPL = load_image(base)[..., :3]
+    TL = TPL.mean(-1)
+    DETAIL = np.clip(TL / np.maximum(masked_blur(TL, MASK, 7), 0.02), 0.7, 1.12)[MASK]  # 틀의 잔털 결만
 
 # ---------- 보낸 이미지 준비 ----------
 VIEWS = {'front': (np.array([0, -1, 0]), np.array([1, 0, 0])), 'side': (np.array([SIDE, 0, 0]), np.array([0, SIDE, 0])), 'back': (np.array([0, 1, 0]), np.array([-1, 0, 0]))}
@@ -248,6 +265,24 @@ def tail_map(x, y):
     return out
 
 
+SHAPE = TEST.get('shape')
+
+
+def oval(q, name, r, k=1.0):
+    """정면 이미지 좌표에서 그 부위의 타원 안이면 1보다 작음"""
+    c = pt('front', name)[2]
+    return np.hypot((q[:, 0] - c[0]) / r[0], (q[:, 1] - c[1]) / r[1]) / k
+
+
+def pick_color(name, r, percent):
+    """보낸 정면 이미지에서 그 부위의 색"""
+    a = IMG['front'][0]
+    y, x = np.mgrid[0:a.shape[0], 0:a.shape[1]]
+    q = a.reshape(-1, 3)[oval(np.stack([x.ravel(), y.ravel()], 1), name, r) < 0.9]
+    k = q.mean(1)
+    return q[k <= np.percentile(k, percent)].mean(0)
+
+
 e1, e2, nose = pt('front', '왼눈')[3], pt('front', '오른눈')[3], pt('front', '코')[3]
 eye = np.linalg.norm(np.subtract(e1, e2))
 chin_y = (pt('front', '턱') if any(p[1] == '턱' for p in TEST['front']) else pt('front', '입'))[3][1]
@@ -277,7 +312,7 @@ def project(p, n, tail, texel):
             fwd = -p[:, 1]
             if v == 'front':
                 w = w * smooth(-0.05, 0.1, fwd) * (tail < 0.4)
-                w = np.where(head & (face > 0.2), w * 3, w)
+                w = w * (1 + (TUNE['face_front'] - 1) * head * smooth(0.08, 0.3, face)) if 'face_front' in TUNE else np.where(head & (face > 0.2), w * 3, w)
                 m = np.minimum.reduce([near(x, y, e1, eye * 0.3), near(x, y, e2, eye * 0.3), near(x, y, nose, eye * 0.42)])
                 w = w * (1 + 30 * smooth(1.3, 0.8, m) * head)
             if v == 'back':
@@ -356,9 +391,16 @@ fx, fy = to_view(TP, VIEWS['front'][1])
 is_head = (fy < neck_y + 0.05 * SIZE) & (TP[:, 1] < 0)
 feature = np.minimum.reduce([near(fx, fy, e1, eye * 0.3), near(fx, fy, e2, eye * 0.3), near(fx, fy, nose, eye * 0.42)])
 keep = smooth(1.0, 1.4, feature) + (~is_head)
-b *= 1 + (DETAIL[:, None] - 1) * np.clip((1 - trust) * 0.8 + TUNE.get('hair', 0.0), 0, 1) * np.clip(keep, 0, 1)[:, None]
+if not CLEAN:
+    b *= 1 + (DETAIL[:, None] - 1) * np.clip((1 - trust) * 0.8 + TUNE.get('hair', 0.0), 0, 1) * np.clip(keep, 0, 1)[:, None]
 save('B', b)
 T2 = time.perf_counter()
+
+if TUNE.get('only_B'):
+    with open(f"{JOB['out']}_paint.json", 'w', encoding='utf-8') as f:
+        json.dump({'prep_sec': T1 - T0, 'b_sec': T2 - T1, 'seen_percent': round(100 * float(VAREA[vtot > 0.05].sum() / VAREA.sum()), 1), 'gain': {k: np.round(v, 3).tolist() for k, v in GAIN.items()}}, f, ensure_ascii=False, indent=1)
+    print('PAINT_OK', JOB['out'], f'{T2 - T0:.1f}s B')
+    sys.exit(0)
 
 # ---------- C: 대표 색만 ----------
 vx, vy = to_view(P, VIEWS['front'][1])
@@ -374,6 +416,9 @@ part[hd] = '얼굴'
 part[hd & ((vx < neck_l) | (vx > neck_r))] = '귀'
 part[TV > 0.5] = '꼬리'
 spot = (np.minimum.reduce([near(vx, vy, e1, eye * 0.33), near(vx, vy, e2, eye * 0.33), near(vx, vy, nose, eye * 0.45)]) < 1) & hd
+if SHAPE:
+    vq = WARP['front'](vx, vy)
+    spot = (np.minimum.reduce([oval(vq, '왼눈', SHAPE['eye'], 1.5), oval(vq, '오른눈', SHAPE['eye'], 1.5), oval(vq, '코', SHAPE['nose'], 1.35)]) < 1) & hd
 clean, kn = fill.copy(), (~spot).astype(float)[:, None]
 for _ in range(200):  # 눈과 코 자리는 주변 털색으로
     clean = kn * fill + (1 - kn) * spread(clean)
@@ -387,9 +432,9 @@ while len(cen) < 4:  # 서로 먼 색부터 고름
 for _ in range(40):
     lab_i = ((X[:, None] - cen[None]) ** 2).sum(-1).argmin(1)
     cen = np.array([np.average(X[lab_i == k], axis=0, weights=W[lab_i == k]) if (lab_i == k).any() else cen[k] for k in range(len(cen))])
-while len(cen) > 2:  # 거의 같은 색은 합침
+while len(cen) > (1 if 'merge' in TUNE else 2):  # 거의 같은 색은 합침
     d = np.sqrt(((cen[:, None] - cen[None]) ** 2).sum(-1)) + 1e9 * np.eye(len(cen))
-    if d.min() > 9:
+    if d.min() > TUNE.get('merge', 9):
         break
     i, j = np.unravel_index(d.argmin(), d.shape)
     wi, wj = W[lab_i == i].sum(), W[lab_i == j].sum()
@@ -404,7 +449,7 @@ for name in ('등', '옆구리', '배', '다리', '얼굴', '귀', '꼬리'):  #
     if not k.any():
         continue
     share = (soft[k] * VAREA[k, None]).sum(0) / VAREA[k].sum()
-    drop = share < (0.03 if name in ('얼굴', '다리') else 0.08)
+    drop = share < (TUNE['keep'] if 'keep' in TUNE else 0.03 if name in ('얼굴', '다리') else 0.08)
     q = soft[k] * ~drop
     q[q.sum(1) == 0, share.argmax()] = 1
     soft[k] = q
@@ -421,12 +466,38 @@ for _ in range(4):
 soft = soft ** 3
 soft /= soft.sum(1, keepdims=True)
 c = on_texels(soft @ rgb) * DETAIL[:, None]
-tpl = TPL[MASK]
-dark = smooth(0.42, 0.25, tpl.mean(1))
-shape = np.maximum(smooth(1.25, 1.0, feature), smooth(1.2, 0.9, near(fx, (fy - pt('front', '입')[3][1]) * 3 + pt('front', '입')[3][1], pt('front', '입')[3], eye * 0.35)))
-front_hit = ZB['front', 1][np.clip(fy, 0, SIZE - 1).astype(int), np.clip(fx, 0, SIZE - 1).astype(int)]
-a = (dark * shape * is_head * smooth(-0.1, -0.05, -TP[:, 1] - front_hit))[:, None]  # 눈, 코, 입은 틀의 것
-save('C', c * (1 - a) + tpl * a)
+if CLEAN:
+    # 눈, 코, 입은 단순한 모양으로 새로 그림. 모든 강아지에 같은 규칙이고 색만 보낸 이미지에서 가져옴
+    q = WARP['front'](fx, fy)
+    hit = ZB['front', 1][np.clip(fy, 0, SIZE - 1).astype(int), np.clip(fx, 0, SIZE - 1).astype(int)]
+    show = is_head * smooth(-0.1, -0.05, -TP[:, 1] - hit)
+
+    def draw(color, dist, edge=0.12):
+        global c
+        a = (smooth(1 + edge, 1 - edge, dist) * show)[:, None]
+        c = c * (1 - a) + color * a
+
+    for name in ('왼눈', '오른눈'):
+        r = SHAPE['eye']
+        draw(pick_color(name, r, 10), oval(q, name, r))
+        draw(pick_color(name, r, 100), oval(q, name, r, 0.85))
+        draw(pick_color(name, r, 10), oval(q, name, r, 0.5))
+        ex, ey = pt('front', name)[2]
+        draw(np.array([0.9, 0.9, 0.9]), np.hypot(q[:, 0] - ex - r[0] * 0.2, q[:, 1] - ey + r[1] * 0.3) / (r[0] * 0.16), 0.3)
+    draw(pick_color('코', SHAPE['nose'], 60), oval(q, '코', SHAPE['nose']))
+    ml, mc, mr = [np.array(pt('front', n)[2], float) for n in ('입꼬리 왼쪽', '입', '입꼬리 오른쪽')]
+    k = np.clip((q[:, 0] - ml[0]) / (mr[0] - ml[0]), 0, 1)
+    line = np.interp(k, [0, (mc[0] - ml[0]) / (mr[0] - ml[0]), 1], [ml[1], mc[1], mr[1]])
+    out_x = np.maximum(np.maximum(ml[0] - q[:, 0], q[:, 0] - mr[0]), 0)
+    draw(pick_color('코', SHAPE['nose'], 20), np.hypot(out_x, q[:, 1] - line) / 1.3, 0.4)
+    save('C', c)
+else:
+    tpl = TPL[MASK]
+    dark = smooth(0.42, 0.25, tpl.mean(1))
+    shape = np.maximum(smooth(1.25, 1.0, feature), smooth(1.2, 0.9, near(fx, (fy - pt('front', '입')[3][1]) * 3 + pt('front', '입')[3][1], pt('front', '입')[3], eye * 0.35)))
+    front_hit = ZB['front', 1][np.clip(fy, 0, SIZE - 1).astype(int), np.clip(fx, 0, SIZE - 1).astype(int)]
+    a = (dark * shape * is_head * smooth(-0.1, -0.05, -TP[:, 1] - front_hit))[:, None]  # 눈, 코, 입은 틀의 것
+    save('C', c * (1 - a) + tpl * a)
 T3 = time.perf_counter()
 
 seen = VAREA[vtot > 0.05].sum() / VAREA.sum()
