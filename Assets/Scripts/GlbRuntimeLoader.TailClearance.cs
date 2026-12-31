@@ -15,6 +15,8 @@ public partial class GlbRuntimeLoader
     /// <summary>걷기·멈추기·흔들기 모든 자세의 꼬리-몸 최소 거리 / 몸 길이. 안전 거리보다 멀면 무한대, 재지 못했으면 NaN</summary>
     public float TailClearanceRatio => tailLimiter?.Ratio ?? float.NaN;
     public bool TailTooClose => TailClearanceRatio < tailClearanceSafeRatio;
+    /// <summary>다리 비율 때문에 조절 0인 꼬리도 다리 1.0일 때보다 몸에 가까움. 다리는 줄이지 않고 알리기만 한다</summary>
+    public bool LegTooClose => tailLimiter != null && tailLimiter.LegTooClose;
     /// <summary>조절 전 서 있는 자세의 꼬리 방향: 첫 꼬리 뼈 → 끝 뼈 (도, 0 = 뒤, 90 = 위, 음수 = 아래)</summary>
     public float TailElevation { get; private set; }
     /// <summary>이 모델의 추천 조절값 (거리 한계를 걸기 전)</summary>
@@ -65,7 +67,7 @@ public partial class GlbRuntimeLoader
             return;
         }
 
-        var poses = new DogPoseSet(Array.ConvertAll(surface.Skins, s => s.Bones), tail[0]);
+        var poses = new DogPoseSet(Array.ConvertAll(surface.Skins, s => s.Bones), tail[0], Adjuster.Leg);
         AddTailPoses(poses, walk, idle, toFrame);
         tailLimiter = new TailLimiter(surface, poses, Adjuster.Tail,
             (index, time, wagAngle) => Quaternion.Inverse(parentRot[index]) * TailWag(index, time, wagAngle, tailCount) * parentRot[index] * baseRot[index],
@@ -134,10 +136,10 @@ public partial class GlbRuntimeLoader
     }
 
     // DogBodyAdjuster.SetValues가 부른다 (Limiter). 끝날 때까지 기다린다
-    private TailAdjust LimitTail(DogBodyAdjust wanted) => tailLimiter?.Limit(wanted.Tail) ?? wanted.Tail;
+    private TailAdjust LimitTail(DogBodyAdjust wanted) => tailLimiter?.Limit(wanted.Tail, wanted.LegRatio) ?? wanted.Tail;
 
     // 끄는 동안의 어림값 (PreviewLimiter)
-    private TailAdjust PreviewTail(DogBodyAdjust wanted) => tailLimiter?.Preview(wanted.Tail, Adjuster.Effective.Tail) ?? wanted.Tail;
+    private TailAdjust PreviewTail(DogBodyAdjust wanted) => tailLimiter?.Preview(wanted.Tail, wanted.LegRatio, Adjuster.Effective.Tail) ?? wanted.Tail;
 
     /// <summary>슬라이더를 끄는 동안 부른다: 바로 보여 주기만 하고 무거운 계산은 하지 않는다. 놓으면 CommitAdjust를 부른다</summary>
     public void PreviewAdjust(DogBodyAdjust v) => Adjuster.PreviewValues(v);
@@ -145,12 +147,18 @@ public partial class GlbRuntimeLoader
     /// <summary>슬라이더를 놓았을 때: 꼬리 한계와 흔들기 폭을 뒤에서 정확히 계산하고, 끝나면 적용하고 그림자 범위를 고친다</summary>
     public void CommitAdjust()
     {
-        // 꼬리 값이 마지막 계산과 같으면 뒤에서 계산하지 않고, SetValues → LimitTail이 그 결과를 다시 쓴다
-        if (tailLimiter == null || !tailLimiter.StartSolve(Adjuster.ClampedValues.Tail)) ApplyAdjust();
+        // 꼬리와 다리 값이 마지막 계산과 같으면 뒤에서 계산하지 않고, SetValues → LimitTail이 그 결과를 다시 쓴다
+        var v = Adjuster.ClampedValues;
+        if (tailLimiter == null || !tailLimiter.StartSolve(v.Tail, v.LegRatio)) ApplyAdjust();
     }
 
     /// <summary>조절 패널이 열려 있는 동안 부른다. 끌 때 보여 줄 들기별 최대 말림을 뒤에서 미리 구해 둔다</summary>
-    public void WarmAdjust() => tailLimiter?.Warm(Adjuster.ClampedValues.Tail);
+    public void WarmAdjust()
+    {
+        if (tailLimiter == null) return;
+        var v = Adjuster.ClampedValues;
+        tailLimiter.Warm(v.Tail, v.LegRatio);
+    }
 
     /// <summary>CommitAdjust 계산이 아직 끝나지 않았음</summary>
     public bool IsAdjustPending => tailLimiter != null && tailLimiter.IsSolving;
@@ -167,9 +175,8 @@ public partial class GlbRuntimeLoader
         RequestAdjustRefresh();
     }
 
-    // 한계는 이 모델과 다리 1.0의 몸 모양에서만 맞다. 모델이 바뀌거나 사라질 때 버리는 곳은 여기 하나로 둔다.
-    // 다리 비율처럼 몸 모양을 바꾸는 조절은 자세를 다시 모으지 않는다. TailLimiter가 담아 둔 뼈 행렬(DogPoseSet)에
-    // 그 조절을 걸어 뒤에서 다시 계산한다 (3-2, Docs/leg-head-plan.md "꼬리 한계 다시 계산")
+    // 모델이 바뀌거나 사라질 때 버리는 곳은 여기 하나로 둔다. 다리 비율이 바뀌면 버리지 않는다: TailLimiter가 담아 둔
+    // 뼈 행렬(DogPoseSet)에 비율을 걸어 몸을 뒤에서 다시 만든다. 몸 모양을 바꾸는 새 조절도 같은 방법으로 넣는다 (Docs/leg-head-plan.md "꼬리 한계 다시 계산")
     private void ClearTailLimit()
     {
         tailLimiter?.Dispose();

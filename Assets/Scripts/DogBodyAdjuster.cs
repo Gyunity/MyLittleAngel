@@ -64,8 +64,8 @@ public class DogBodyAdjuster : MonoBehaviour
     private DogBodyAdjust savedValues = new();
     /// <summary>마지막으로 저장하거나 불러온 값과 다름</summary>
     public bool HasUnsavedChanges => !Values.SameAs(savedValues);
-    /// <summary>지금 값을 "저장된 값"으로 기억한다 (저장·불러오기 직후)</summary>
-    public void MarkSaved() => savedValues = Values.Clone();
+    /// <summary>"저장된 값"을 기억한다 (저장·불러오기 직후). 주지 않으면 지금 값</summary>
+    public void MarkSaved(DogBodyAdjust saved = null) => savedValues = (saved ?? Values).Clone();
 
     /// <summary>새 모델에 연결. 애니메이션을 재생하기 전 기본 자세에서 부른다. 조절값은 0으로 시작</summary>
     public void Bind(DogBoneMap map)

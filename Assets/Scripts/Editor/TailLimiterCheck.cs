@@ -17,11 +17,11 @@ public static class TailLimiterCheck
         ("꼬리 거리: 한계 계산과 따로 잰 값이 서로 맞음", DirectAgrees),
     };
 
-    private const float MinWag = 0.25f;
+    internal const float MinWag = 0.25f;
     private static readonly TailAdjust Curled = new(40f, 135f, 1f), Other = new(20f, 100f, 1f);
 
     // 스킨이 붙은 가짜 강아지와, 걷기 4자세 + 흔드는 idle 4자세
-    private sealed class TailRig : IDisposable
+    internal sealed class TailRig : IDisposable
     {
         public readonly DogLegPartCheck.SkinRig Skin = new();
         private DogBoneMap Map => Skin.Rig.Map;
@@ -39,32 +39,33 @@ public static class TailLimiterCheck
             });
         }
 
-        public DogPoseSet Poses(TailSurface surface, int walk = 4, int idle = 4)
+        /// <param name="pose">애니메이션 위에 더 바꿀 자세</param>
+        public DogPoseSet Poses(TailSurface surface, int walk = 4, int idle = 4, Action pose = null)
         {
-            var poses = new DogPoseSet(Array.ConvertAll(surface.Skins, s => s.Bones), Map.Tail[0]);
-            for (int i = 0; i < walk; i++) { Skin.Rig.Walk.SampleAnimation(Skin.Rig.Go, 0.7f * i / 4f); poses.Add($"걷기 {i}", Matrix4x4.identity); }
+            var poses = new DogPoseSet(Array.ConvertAll(surface.Skins, s => s.Bones), Map.Tail[0], Skin.Adjuster.Leg);
+            for (int i = 0; i < walk; i++) { Skin.Rig.Walk.SampleAnimation(Skin.Rig.Go, 0.7f * i / 4f); pose?.Invoke(); poses.Add($"걷기 {i}", Matrix4x4.identity); }
             for (int i = 0; i < idle; i++) { Skin.Rig.Idle.SampleAnimation(Skin.Rig.Go, 1.2f * i / 4f); poses.Add($"idle {i}", Matrix4x4.identity, 1f, i * 0.3f); }
             Skin.Rig.Walk.SampleAnimation(Skin.Rig.Go, 0f);
             return poses;
         }
 
-        public TailLimiter Limiter(TailSurface surface, DogPoseSet poses, float safeRatio = 0.06f)
+        public TailLimiter Limiter(TailSurface surface, DogPoseSet poses, float safeRatio = 0.06f, TailLimitCache cache = null)
         {
             var rest = Array.ConvertAll(Map.Tail, t => t.localRotation);
             return new TailLimiter(surface, poses, Skin.Adjuster.Tail, (index, time, angle) => rest[index] * Quaternion.Euler(0f, angle * Mathf.Sin(time * 5f), 0f),
-                60f, MinWag, safeRatio, null);
+                60f, MinWag, safeRatio, cache);
         }
 
-        public TailLimiter Limiter()
+        public TailLimiter Limiter(TailLimitCache cache = null)
         {
             var surface = Surface();
-            return Limiter(surface, Poses(surface));
+            return Limiter(surface, Poses(surface), cache: cache);
         }
 
         public void Dispose() => Skin.Dispose();
     }
 
-    private static string Finish(TailLimiter limiter)
+    internal static string Finish(TailLimiter limiter)
     {
         for (int i = 0; i < 1000 && limiter.IsSolving; i++)
         {
@@ -80,29 +81,29 @@ public static class TailLimiterCheck
         using var limiter = rig.Limiter();
         using var direct = rig.Limiter();
         float wag = limiter.WagScale, ratio = limiter.Ratio;
-        var exact = direct.Limit(Curled);
+        var exact = direct.Limit(Curled, 1f);
         if (exact.SameAs(Curled)) return "시험이 잘못됨: 한계에 걸리지 않음";
         if (wag == MinWag || direct.WagScale == MinWag) return $"시험이 잘못됨: 흔들기 폭이 처음부터 가장 작음 ({wag}, {direct.WagScale})";
-        limiter.Preview(Curled, TailAdjust.None);
+        limiter.Preview(Curled, 1f, TailAdjust.None);
         if (limiter.WagScale != MinWag || limiter.Ratio != ratio) return $"끄는 중: 흔들기 {limiter.WagScale}, 거리 {limiter.Ratio}";
-        if (!limiter.StartSolve(Curled) || !limiter.IsSolving) return "놓았는데 계산을 시작하지 않음";
+        if (!limiter.StartSolve(Curled, 1f) || !limiter.IsSolving) return "놓았는데 계산을 시작하지 않음";
         if (limiter.WagScale != MinWag) return "계산이 끝나기 전에 흔들기 폭이 바뀜";
         if (Finish(limiter) is { } error) return error;
         if (limiter.IsSolving || limiter.WagScale != direct.WagScale || limiter.Ratio != direct.Ratio) return $"끝난 뒤: 흔들기 {limiter.WagScale} (기대 {direct.WagScale}), 거리 {limiter.Ratio} (기대 {direct.Ratio})";
-        return limiter.Limit(Curled).SameAs(exact) ? null : "끝난 뒤 값이 바로 계산한 값과 다름";
+        return limiter.Limit(Curled, 1f).SameAs(exact) ? null : "끝난 뒤 값이 바로 계산한 값과 다름";
     }
 
     private static string DragBack()
     {
         using var rig = new TailRig();
         using var limiter = rig.Limiter();
-        var value = limiter.Limit(Other);
+        var value = limiter.Limit(Other, 1f);
         float wag = limiter.WagScale, ratio = limiter.Ratio;
-        limiter.Preview(Curled, value);
+        limiter.Preview(Curled, 1f, value);
         if (limiter.WagScale != MinWag) return "끄는 중인데 흔들기 폭이 가장 작지 않음";
-        var back = limiter.Preview(Other, value);
+        var back = limiter.Preview(Other, 1f, value);
         if (!back.SameAs(value) || limiter.WagScale != wag || limiter.Ratio != ratio) return "되돌렸는데 전 결과와 다름";
-        return limiter.StartSolve(Other) || limiter.IsSolving ? "같은 값인데 다시 계산함" : null;
+        return limiter.StartSolve(Other, 1f) || limiter.IsSolving ? "같은 값인데 다시 계산함" : null;
     }
 
     private static string DropsLateResult()
@@ -110,12 +111,12 @@ public static class TailLimiterCheck
         using var rig = new TailRig();
         var limiter = rig.Limiter();
         float ratio = limiter.Ratio;
-        limiter.StartSolve(Curled);
-        limiter.Preview(Other, TailAdjust.None);
+        limiter.StartSolve(Curled, 1f);
+        limiter.Preview(Other, 1f, TailAdjust.None);
         if (limiter.IsSolving) return "다시 끌었는데 계산 중으로 남음";
         Thread.Sleep(100);
         if (limiter.TryFinish() || limiter.WagScale != MinWag || limiter.Ratio != ratio) return "취소한 계산의 결과가 들어감";
-        limiter.StartSolve(Other);
+        limiter.StartSolve(Other, 1f);
         limiter.Dispose();
         Thread.Sleep(100);
         return limiter.IsSolving || limiter.TryFinish() ? "버린 뒤에도 결과가 들어감" : null;
@@ -132,7 +133,7 @@ public static class TailLimiterCheck
         // 흔들기 함수는 뼈의 지금 회전을 읽으므로 회전은 그대로 둔다
         using var moved = rig.Limiter(surface, poses);
         for (int i = 0; i < saved.Length; i++) (rig.Skin.Rig.All[i].localPosition, rig.Skin.Rig.All[i].localRotation, rig.Skin.Rig.All[i].localScale) = saved[i];
-        return !expected.Limit(Curled).SameAs(moved.Limit(Curled)) || expected.Ratio != moved.Ratio || expected.WagScale != moved.WagScale ? "뼈를 움직이자 결과가 달라짐" : null;
+        return !expected.Limit(Curled, 1f).SameAs(moved.Limit(Curled, 1f)) || expected.Ratio != moved.Ratio || expected.WagScale != moved.WagScale ? "뼈를 움직이자 결과가 달라짐" : null;
     }
 
     private static string CannotMeasure()

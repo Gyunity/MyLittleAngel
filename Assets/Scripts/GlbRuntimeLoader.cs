@@ -332,9 +332,10 @@ public partial class GlbRuntimeLoader : MonoBehaviour
         ApplySize();
         if (logMeasurement) MeasureStandingPose("적용 후 서 있는 자세 (걷기 첫 프레임)");
         // 어깨 높이와 크기는 조절하지 않은 자세로 정한 뒤, 저장된 부위 조절을 건다
-        Adjuster.SetValues(DogBodyAdjustStore.Load(LoadedPath));
-        Adjuster.MarkSaved();
-        if (SelectedDog.TakeUnsaved(LoadedPath) is { } carried) Adjuster.SetValues(carried);
+        // 저장하지 못하고 넘어온 값이 있으면 그것만 건다 (꼬리 한계를 두 번 계산하지 않게)
+        var stored = DogBodyAdjustStore.Load(LoadedPath);
+        Adjuster.SetValues(SelectedDog.TakeUnsaved(LoadedPath) ?? stored);
+        Adjuster.MarkSaved(stored);
         Adjuster.FitNow();   // 조절하는 중에 모델을 바꿔도 새 강아지는 맞는 크기로 나온다
         if (Adjuster.IsAdjusted)
         {

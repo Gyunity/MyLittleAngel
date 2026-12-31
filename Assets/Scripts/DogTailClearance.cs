@@ -58,9 +58,10 @@ public class DogTailClearance
     private readonly int[][] boneNode;        // skin별 뼈 → nodes 번호 (꼬리가 아니면 -1)
     private readonly Vector3[] axes;
     private readonly WagRotation wag;
-    private readonly List<(int skin, int index)> tips = new(), body = new(), mixed = new();
-    private readonly List<Pose> poses = new();
+    private readonly List<(int skin, int index)> tips, body, mixed;
+    private readonly List<Pose> poses;
     private readonly ThreadLocal<Scratch> scratch;
+    private float[] floors;                      // SetFloors로 정한 자세별 거리 (만든 순서)
     private readonly object poseOrder = new();   // IsSafe가 자세 순서를 바꾸므로 여러 곳에서 동시에 불러도 한 번에 하나씩
 
 
@@ -80,6 +81,9 @@ public class DogTailClearance
         this.axes = axes;
         this.wag = wag;
         SafeDistance = safeDistance;
+        tips = new();
+        body = new();
+        mixed = new();
         var nodes = poseSet.TailNodes;
         nodeParent = Array.ConvertAll(nodes, t => t == nodes[0] ? -1 : Array.IndexOf(nodes, t.parent));
         nodeTailIndex = Array.ConvertAll(nodes, t => Array.IndexOf(tail, t));
@@ -90,19 +94,39 @@ public class DogTailClearance
                 if (isTip(s, i)) tips.Add((s, i));
                 else if (isBody(s, i)) (UsesTail(s, skins[s].Weights[i]) ? mixed : body).Add((s, i));
             }
-        scratch = new ThreadLocal<Scratch>(() =>
+        scratch = new ThreadLocal<Scratch>(CreateScratch);
+        poses = CreatePoses(poseSet, new ParallelOptions());
+    }
+
+    private DogTailClearance(DogTailClearance source, DogPoseSet poseSet, int threads, CancellationToken cancel)
+    {
+        (skins, axes, wag, SafeDistance, floors) = (source.skins, source.axes, source.wag, source.SafeDistance, source.floors);
+        (nodeParent, nodeTailIndex, boneNode) = (source.nodeParent, source.nodeTailIndex, source.boneNode);
+        (tips, body, mixed) = (source.tips, source.body, source.mixed);
+        scratch = new ThreadLocal<Scratch>(CreateScratch);
+        poses = CreatePoses(poseSet, new ParallelOptions { MaxDegreeOfParallelism = threads, CancellationToken = cancel });
+        for (int i = 0; i < poses.Count; i++) poses[i].Floor = floors[i];
+    }
+
+    /// <summary>몸 모양만 바뀐 같은 자세들로 다시 만든다 (DogPoseSet.WithLeg). 지켜야 할 거리는 SetFloors로 정한 것을 그대로 쓴다. 다른 스레드에서 불러도 된다</summary>
+    public DogTailClearance WithPoses(DogPoseSet poseSet, int threads, CancellationToken cancel) => new(this, poseSet, threads, cancel);
+
+    private Scratch CreateScratch()
+    {
+        var points = new Vector3[tips.Count];
+        return new Scratch
         {
-            var points = new Vector3[tips.Count];
-            return new Scratch
-            {
-                NodeWorld = new Matrix4x4[nodeParent.Length], TailMatrix = Array.ConvertAll(boneNode, b => new Matrix4x4[b.Length]),
-                TipPoints = points, TipHash = new PointHash(points, safeDistance),
-            };
-        });
-        // 자세끼리 관계가 없어 나눠 만든다. 순서는 poseSet과 같다
+            NodeWorld = new Matrix4x4[nodeParent.Length], TailMatrix = Array.ConvertAll(boneNode, b => new Matrix4x4[b.Length]),
+            TipPoints = points, TipHash = new PointHash(points, SafeDistance),
+        };
+    }
+
+    // 자세끼리 관계가 없어 나눠 만든다. 순서는 poseSet과 같다
+    private List<Pose> CreatePoses(DogPoseSet poseSet, ParallelOptions options)
+    {
         var made = new Pose[poseSet.Poses.Count];
-        Parallel.For(0, made.Length, i => made[i] = CreatePose(poseSet.Poses[i]));
-        poses.AddRange(made);
+        Parallel.For(0, made.Length, options, i => made[i] = CreatePose(poseSet.Poses[i]));
+        return new List<Pose>(made);
     }
 
     private bool UsesTail(int skin, BoneWeight w)
@@ -153,10 +177,30 @@ public class DogTailClearance
         return p;
     }
 
-    /// <summary>조절 전부터 안전 거리보다 가까운 자세는 그 거리를 기준으로 삼는다 (조절 때문에 더 가까워지는 것만 막음)</summary>
+    /// <summary>조절 전부터 안전 거리보다 가까운 자세는 그 거리를 기준으로 삼는다 (조절 때문에 더 가까워지는 것만 막음). 만든 직후 한 번 부른다</summary>
     public void SetFloors(float[] zeroAngles, float minWagAngle)
     {
         Parallel.ForEach(poses, p => p.Floor = Mathf.Min(SafeDistance, Measure(p, zeroAngles, 1f, minWagAngle).Distance * 0.999f));
+        floors = poses.ConvertAll(p => p.Floor).ToArray();
+    }
+
+    /// <summary>지켜야 할 거리보다 가까운 자세가 있는지. 있으면 가장 많이 가까워진 자리와 그 자세에서 지켜야 할 거리</summary>
+    public bool IsCloserThanFloor(float[] angles, float length, float wagAngle, int threads, out Hit worst, out float floor)
+    {
+        lock (poseOrder)
+        {
+            var hits = new Hit[poses.Count];
+            Parallel.For(0, hits.Length, new ParallelOptions { MaxDegreeOfParallelism = threads }, i => hits[i] = Measure(poses[i], angles, length, wagAngle));
+            worst = default;
+            floor = 0f;
+            float most = 0f;
+            for (int i = 0; i < hits.Length; i++)
+            {
+                float closer = poses[i].Floor - hits[i].Distance;
+                if (closer > most) (most, worst, floor) = (closer, hits[i], poses[i].Floor);
+            }
+            return most > 0f;
+        }
     }
 
     /// <summary>모든 자세에서 기준 거리를 지키는지. blocked: 지키지 못했을 때 걸린 자리. threads: 함께 쓸 스레드 수 (-1이면 제한 없음)</summary>

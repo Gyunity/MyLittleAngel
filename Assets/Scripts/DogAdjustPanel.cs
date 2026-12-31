@@ -59,8 +59,10 @@ public class DogAdjustPanel : MonoBehaviour, IScreenBlocker
         if (wander != null) wander.Paused = value;
         // 펼친 동안 만진 부위만 바뀌고, 닫으면 입력한 어깨 높이에 맞춘다
         if (loader == null || loader.Adjuster == null) return;
-        if (value) loader.Adjuster.BeginAdjust();
-        else loader.Adjuster.EndAdjust();
+        if (value) { loader.Adjuster.BeginAdjust(); return; }
+        // 슬라이더를 끄는 중에 꺼졌으면 놓은 것으로 본다. 그러지 않으면 꼬리 한계가 끄는 동안의 어림값으로 남는다
+        if (refreshNeeded && loader.IsLoaded) { refreshNeeded = false; loader.CommitAdjust(); }
+        loader.Adjuster.EndAdjust();
     }
 
     // 그려지지 않으면 2프레임 뒤부터 막지 않는다
@@ -127,7 +129,7 @@ public class DogAdjustPanel : MonoBehaviour, IScreenBlocker
 
         float clearance = loader.TailClearanceRatio;
         GUILayout.Label("Tail-body gap: " + (loader.IsAdjustPending || refreshNeeded ? "..." : float.IsNaN(clearance) ? "?" : float.IsInfinity(clearance) ? "OK"
-            : $"{clearance * 100f:0.0}%{(loader.TailTooClose ? "  TOO CLOSE" : "")}") +
+            : $"{clearance * 100f:0.0}%{(loader.LegTooClose ? "  TOO CLOSE (leg)" : loader.TailTooClose ? "  TOO CLOSE" : "")}") +
             (adjuster.IsLimited ? "  (limited)" : ""));
 
         v.HeadSize = Slider("Head size x", adjuster.Head.CanSize, adjuster.Effective.HeadSize, HeadPart.MinSize, HeadPart.MaxSize, "0.00", v.HeadSize, ref changed);

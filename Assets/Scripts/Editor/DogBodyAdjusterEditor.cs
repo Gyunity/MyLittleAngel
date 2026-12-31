@@ -50,7 +50,7 @@ public class DogBodyAdjusterEditor : Editor
 
         float clearance = loader.TailClearanceRatio;
         EditorGUILayout.LabelField("꼬리-몸 거리 (모든 자세)", loader.IsAdjustPending ? "계산 중" : float.IsNaN(clearance) ? "재지 못함"
-            : float.IsInfinity(clearance) ? "충분함" : $"몸 길이의 {clearance * 100f:0.0}%{(loader.TailTooClose ? " (너무 가까움)" : "")}");
+            : float.IsInfinity(clearance) ? "충분함" : $"몸 길이의 {clearance * 100f:0.0}%{(loader.LegTooClose ? " (다리 비율 때문에 가까움)" : loader.TailTooClose ? " (너무 가까움)" : "")}");
         if (adjuster.IsLimited)
             EditorGUILayout.HelpBox($"몸에 닿지 않게 줄였습니다. 고른 값: 들기 {limits.Lift(v.Tail):0}, 말림 {limits.Curl(v.Tail):0}, 길이 {limits.Length(v.Tail):0.00}", MessageType.Info);
         v.HeadSize = Slider("머리 크기 (배)", adjuster.Head.CanSize, adjuster.Effective.HeadSize, HeadPart.MinSize, HeadPart.MaxSize, v.HeadSize, ref changed);

@@ -91,9 +91,17 @@ public sealed class TailLimitSolver : IDisposable
         });
     }
 
-    // 화면 그리기와 다투지 않게: 놓은 뒤 계산은 코어 절반, 미리 채우기는 4분의 1만 쓴다
-    private static int BackgroundThreads => Mathf.Max(1, Environment.ProcessorCount / 2);
+    // 화면 그리기와 다투지 않게 줄여 쓴다. 폰은 AR 추적도 함께 돌아 고정한 수를 쓴다 (3-3에서 폰으로 재서 정한다)
+#if (UNITY_ANDROID || UNITY_IOS) && !UNITY_EDITOR
+    public static int BackgroundThreads => 2;
+    private static int FillThreads => 1;
+#else
+    public static int BackgroundThreads => Mathf.Max(1, Environment.ProcessorCount / 2);
     private static int FillThreads => Mathf.Max(1, Environment.ProcessorCount / 4);
+#endif
+
+    /// <summary>칸 채우기를 쉰다. 다음 Warm이나 Preview에서 이어 간다</summary>
+    public void Pause() => holdFill = true;
 
     /// <summary>조절 패널이 열려 있는 동안 부른다: 지금 길이에서 들기별 최대 말림을 뒤에서 미리 채운다 (이미 돌고 있거나 다 찼으면 아무것도 안 함)</summary>
     public void Warm(TailAdjust now)
@@ -125,6 +133,27 @@ public sealed class TailLimitSolver : IDisposable
             StartFill(want);
         }
         return wanted.WithCurl(Mathf.Min(wanted.Curl, best?.Curl ?? last.Curl));
+    }
+
+    /// <summary>끄는 동안 보여 줄 값. 둘러싼 칸을 모두 알 때만 준다. 모르면 false이고 뒤에서 채운다 (저장된 칸이 없는 다리 비율에서 쓴다)</summary>
+    public bool TryPreview(TailAdjust wanted, out TailAdjust value)
+    {
+        holdFill = false;
+        value = wanted;
+        var want = Around(wanted);
+        lock (cells)
+        {
+            StartFill(want);
+            foreach (var key in want)
+            {
+                if (!cells.TryGetValue(key, out var c)) return false;
+                // 말림이 없어도 닿아 들기까지 줄인 칸이면 그 칸의 값을 그대로 쓴다 (직접 확인한 값)
+                bool straightTouches = c.Lift != key.lift * LiftStep;
+                if (straightTouches && (value.Curl > 0f || Mathf.Abs(c.Lift) < Mathf.Abs(value.Lift))) value = c;
+                else if (!straightTouches && c.Curl < value.Curl) value = value.WithCurl(c.Curl);
+            }
+        }
+        return true;
     }
 
     // 값을 둘러싼 칸들 (가까운 것부터)

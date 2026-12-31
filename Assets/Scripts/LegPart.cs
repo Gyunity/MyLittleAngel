@@ -149,17 +149,27 @@ public sealed class LegPart : IDogBodyPart
     /// <summary>다리 비율이 ratio일 때 bone에 붙은 살의 월드 행렬. 되돌린 자세에서 계산만 하고 뼈와 보조 뼈는 건드리지 않는다. 다리에 달린 뼈가 아니면 false</summary>
     public bool TryStretch(Transform bone, float ratio, out Matrix4x4 world)
     {
+        bool found = TryLink(bone, out var link);
+        world = found ? link.Apply(bone.localToWorldMatrix, link.Joint.position, link.Root.position, ratio) : default;
+        return found;
+    }
+
+    /// <summary>bone이 다리 비율에 따라 움직이는 방법. 다리에 달린 뼈가 아니면 false</summary>
+    public bool TryLink(Transform bone, out LegLink link)
+    {
         for (var t = bone; t != null && t != root; t = t.parent)
         {
             var from = segments.Find(s => s.Bone == t);
             var any = from ?? segments.Find(s => s.Next == t);
             if (any == null) continue;
-            float scale = ScaleOf(any, ratio);
-            world = LegStretch.Move(bone.localToWorldMatrix, t.position, any.Root.position, scale);
-            if (from != null && t == bone) world = LegStretch.Lengthen(world, from.Direction, scale);
+            link = new LegLink
+            {
+                Joint = t, Root = any.Root, Share = any.IsFront ? FrontShare : BackShare,
+                Lengthens = from != null && t == bone, Direction = any.Direction,
+            };
             return true;
         }
-        world = default;
+        link = default;
         return false;
     }
 
