@@ -10,6 +10,8 @@ public sealed class TailLimitBody : IDisposable
     public readonly float LegRatio;
     public readonly DogTailClearance Clearance;
     public readonly TailLimitSolver Solver;
+    /// <summary>끄는 동안 보여 줄 모양. 이 몸에서 확인한 것만 내놓는다</summary>
+    public readonly TailDrag Drag;
     /// <summary>조절 0인 꼬리도 다리 1.0일 때보다 몸에 가까움 (안전 거리 안쪽에서)</summary>
     public readonly bool LegTooClose;
     private readonly DogTailClearance.Hit closer;   // 가장 많이 가까워진 자리와 다리 1.0일 때의 거리
@@ -22,6 +24,7 @@ public sealed class TailLimitBody : IDisposable
         LegRatio = legRatio;
         Clearance = clearance;
         Solver = solver;
+        Drag = new TailDrag(solver);
         // 다리 1.0은 기준 자신이라 볼 것이 없다
         if (legRatio != 1f) LegTooClose = clearance.IsCloserThanFloor(zeroAngles, 1f, wagAngle, threads, out closer, out before);
     }

@@ -1,7 +1,7 @@
 // 29일차: 꼬리 조절값 → 안 닿는 값·흔들기 폭 찾기. GlbRuntimeLoader.TailClearance.cs에 있던 계산을 그대로 옮긴 것이라 결과가 같다.
 // 뼈나 컴포넌트를 읽지 않으므로 뒤에서(다른 스레드) 돌릴 수 있다. 폰에서는 한 번에 수백 ms가 걸려 슬라이더를 끄는 동안 부르면 화면이 멈춘다.
 //   Solve: 정확한 계산. 불러올 때(바로)와 슬라이더를 놓았을 때(뒤에서)
-//   Preview: 끄는 동안 바로 보여 줄 어림값. 들기 5도·길이 0.1 간격으로 구한 최대 말림을 쓰고, 없는 칸은 뒤에서 채운다
+//   TryEstimate: 끄는 동안의 어림값. 들기 5도·길이 0.1 간격으로 미리 구한 최대 말림을 쓴다. 확인한 값이 아니라 TailDrag가 IsSafe로 확인하고 보여 준다
 using System;
 using System.Collections.Generic;
 using System.Threading;
@@ -47,6 +47,7 @@ public sealed class TailLimitSolver : IDisposable
     private readonly TailLimitCache cache;
     private readonly Task loadCache;           // 저장된 칸을 읽는 중 (끝날 때까지 새로 구하지 않음)
     private Task fill;
+    private CancellationTokenSource cancelFill;
     private volatile bool holdFill;            // 정확한 계산이 기다리지 않게 칸 채우기를 멈춤
 
     public TailLimitSolver(DogTailClearance clearance, GetAngles getAngles, int boneCount, float maxCurl, Settings settings, TailLimitCache cache = null)
@@ -100,8 +101,23 @@ public sealed class TailLimitSolver : IDisposable
     private static int FillThreads => Mathf.Max(1, Environment.ProcessorCount / 4);
 #endif
 
-    /// <summary>칸 채우기를 쉰다. 다음 Warm이나 Preview에서 이어 간다</summary>
-    public void Pause() => holdFill = true;
+    /// <summary>칸 채우기를 쉰다. 구하던 칸은 버리고, 다음 Warm에서 이어 간다</summary>
+    public void Pause()
+    {
+        if (holdFill) return;
+        holdFill = true;
+        lock (cells) cancelFill?.Cancel();
+    }
+
+    /// <summary>가장 작은 흔들기 폭에서 모든 자세가 거리를 지키는지. 뒤에서 부른다</summary>
+    public bool IsSafe(TailAdjust v) => new Run(this, BackgroundThreads, disposed.Token).IsSafe(v, settings.MinWagScale);
+
+    /// <summary>Solve와 같은 방법으로 안 닿게 줄인 값. 흔들기 폭은 구하지 않는다. 뒤에서 부른다</summary>
+    public TailAdjust Limit(TailAdjust wanted, CancellationToken cancel)
+    {
+        using var link = CancellationTokenSource.CreateLinkedTokenSource(cancel, disposed.Token);
+        return new Run(this, BackgroundThreads, link.Token).Limit(wanted);
+    }
 
     /// <summary>조절 패널이 열려 있는 동안 부른다: 지금 길이에서 들기별 최대 말림을 뒤에서 미리 채운다 (이미 돌고 있거나 다 찼으면 아무것도 안 함)</summary>
     public void Warm(TailAdjust now)
@@ -110,44 +126,16 @@ public sealed class TailLimitSolver : IDisposable
         lock (cells) StartFill(Around(now));
     }
 
-    /// <summary>끄는 동안 보여 줄 값. 기다리지 않는다. 놓으면 Solve가 정확한 값으로 바꾼다</summary>
-    /// <param name="last">지금 보이는 값 (아는 칸이 하나도 없을 때 이만큼까지만 만다)</param>
-    public TailAdjust Preview(TailAdjust wanted, TailAdjust last)
+    /// <summary>미리 구한 칸으로 어림한 한계. 둘러싼 칸을 모두 알 때만 준다. 칸 사이는 확인한 적이 없으므로 IsSafe로 확인하고 쓴다</summary>
+    public bool TryEstimate(TailAdjust wanted, out TailAdjust value)
     {
-        holdFill = false;
-        var want = Around(wanted);
-        TailAdjust? best = null;
-        lock (cells)
-        {
-            foreach (var key in want)
-                if (cells.TryGetValue(key, out var c) && (best == null || c.Curl < best.Value.Curl)) best = c;
-            if (best == null)
-            {
-                float nearest = float.MaxValue;
-                foreach (var (key, c) in cells)
-                {
-                    float d = Mathf.Abs(key.lift - wanted.Lift / LiftStep) + Mathf.Abs(key.length - wanted.Length / LengthStep);
-                    if (d < nearest) { nearest = d; best = c; }
-                }
-            }
-            StartFill(want);
-        }
-        return wanted.WithCurl(Mathf.Min(wanted.Curl, best?.Curl ?? last.Curl));
-    }
-
-    /// <summary>끄는 동안 보여 줄 값. 둘러싼 칸을 모두 알 때만 준다. 모르면 false이고 뒤에서 채운다 (저장된 칸이 없는 다리 비율에서 쓴다)</summary>
-    public bool TryPreview(TailAdjust wanted, out TailAdjust value)
-    {
-        holdFill = false;
         value = wanted;
-        var want = Around(wanted);
         lock (cells)
         {
-            StartFill(want);
-            foreach (var key in want)
+            foreach (var key in Around(wanted))
             {
                 if (!cells.TryGetValue(key, out var c)) return false;
-                // 말림이 없어도 닿아 들기까지 줄인 칸이면 그 칸의 값을 그대로 쓴다 (직접 확인한 값)
+                // 말림이 없어도 닿아 들기까지 줄인 칸이면 그 칸의 값을 그대로 쓴다
                 bool straightTouches = c.Lift != key.lift * LiftStep;
                 if (straightTouches && (value.Curl > 0f || Mathf.Abs(c.Lift) < Mathf.Abs(value.Lift))) value = c;
                 else if (!straightTouches && c.Curl < value.Curl) value = value.WithCurl(c.Curl);
@@ -179,6 +167,8 @@ public sealed class TailLimitSolver : IDisposable
         wantedCells = keys;
         if (loadCache is { IsCompleted: false }) return;   // 다음 프레임에 다시 불린다
         if ((fill != null && !fill.IsCompleted) || disposed.IsCancellationRequested || NextCell() == null) return;
+        cancelFill = CancellationTokenSource.CreateLinkedTokenSource(disposed.Token);
+        var token = cancelFill.Token;
         fill = Task.Run(() =>
         {
             var unsaved = System.Diagnostics.Stopwatch.StartNew();
@@ -190,7 +180,7 @@ public sealed class TailLimitSolver : IDisposable
                     (int lift, int length)? key;
                     lock (cells) key = NextCell();
                     if (key == null) break;
-                    var run = new Run(this, FillThreads, disposed.Token);
+                    var run = new Run(this, FillThreads, token);
                     var v = run.Limit(new TailAdjust(key.Value.lift * LiftStep, maxCurl, key.Value.length * LengthStep));
                     lock (cells) cells[key.Value] = v;
                     added = true;
@@ -243,7 +233,7 @@ public sealed class TailLimitSolver : IDisposable
             angles = new float[owner.boneCount];
         }
 
-        private bool IsSafe(TailAdjust v, float wagScale)
+        public bool IsSafe(TailAdjust v, float wagScale)
         {
             cancel.ThrowIfCancellationRequested();
             o.getAngles(v, angles, out float length);

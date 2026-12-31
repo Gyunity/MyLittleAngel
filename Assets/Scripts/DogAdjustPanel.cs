@@ -123,9 +123,10 @@ public class DogAdjustPanel : MonoBehaviour, IScreenBlocker
         bool changed = false;
 
         GUILayout.Label($"Tail bones: {limits.BoneCount}" + (loader.gameObject.activeInHierarchy ? "" : "  (place the dog first)"));
-        v.TailLift = Slider("Lift", limits.CanLift, adjuster.Effective.TailLift, DogTailLimits.MinLift, DogTailLimits.MaxLift, "0", v.TailLift, ref changed);
-        v.TailCurl = Slider("Curl total", limits.CanCurl, adjuster.Effective.TailCurl, 0f, limits.MaxCurl, "0", v.TailCurl, ref changed);
-        v.TailLength = Slider("Length x", limits.CanLength, adjuster.Effective.TailLength, DogTailLimits.MinLength, DogTailLimits.MaxLength, "0.00", v.TailLength, ref changed);
+        bool late = loader.IsTailChecking;   // 보이는 꼬리가 고른 값보다 늦음
+        v.TailLift = Slider("Lift", limits.CanLift, adjuster.Effective.TailLift, DogTailLimits.MinLift, DogTailLimits.MaxLift, "0", v.TailLift, ref changed, late: late);
+        v.TailCurl = Slider("Curl total", limits.CanCurl, adjuster.Effective.TailCurl, 0f, limits.MaxCurl, "0", v.TailCurl, ref changed, late: late);
+        v.TailLength = Slider("Length x", limits.CanLength, adjuster.Effective.TailLength, DogTailLimits.MinLength, DogTailLimits.MaxLength, "0.00", v.TailLength, ref changed, late: late);
 
         float clearance = loader.TailClearanceRatio;
         GUILayout.Label("Tail-body gap: " + (loader.IsAdjustPending || refreshNeeded ? "..." : float.IsNaN(clearance) ? "?" : float.IsInfinity(clearance) ? "OK"
@@ -162,14 +163,19 @@ public class DogAdjustPanel : MonoBehaviour, IScreenBlocker
 
     // 바꾸지 않았으면 저장된 원래 값(stored)을 그대로 돌려준다 (이 모델의 제한 때문에 값이 깎여 저장되지 않게)
     // snap: 단위가 있는 값을 맞추는 함수. 같은 단위 안에서 끄는 동안은 바뀌지 않은 것으로 본다
+    // late: 보이는 값이 아직 고른 값을 따라오는 중. 이때는 끌다가 보이는 값과 같은 자리에 와도 새로 고른 값이다
     static float Slider(string label, bool enabled, float shown, float min, float max, string format, float stored, ref bool changed,
-        System.Func<float, float> snap = null)
+        System.Func<float, float> snap = null, bool late = false)
     {
         GUILayout.Label(enabled ? $"{label}: {shown.ToString(format)}  ({min.ToString(format)} ~ {max.ToString(format)})" : $"{label}: not available");
         if (!enabled) return stored;
+        bool before = GUI.changed;
+        GUI.changed = false;
         float next = GUILayout.HorizontalSlider(shown, min, max, GUILayout.Height(18f));
+        bool moved = GUI.changed;
+        GUI.changed |= before;
         if (snap != null) next = snap(next);
-        if (Mathf.Approximately(next, shown)) return stored;
+        if (Mathf.Approximately(next, shown) && !(late && moved)) return stored;
         changed = true;
         return next;
     }

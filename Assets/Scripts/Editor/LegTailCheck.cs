@@ -97,8 +97,8 @@ public static class LegTailCheck
         var more = limiter.Preview(Curled, 0.8f, shown);
         if (limiter.IsSolving) return "꼬리를 끌었는데 앞의 계산이 남음";
         if (more.Curl > shown.Curl) return $"몸이 없는데 더 맒 ({shown.Curl} → {more.Curl})";
-        if (limiter.Preview(Other.WithCurl(shown.Curl * 0.5f), 0.8f, shown).Curl != shown.Curl * 0.5f) return "말림을 줄일 수 없음";
-        // 몸이 다 되고 칸이 채워지면 어림값이 다시 나온다. 어떤 값이든 그 다리의 정확한 한계를 넘지 않아야 한다
+        if (!limiter.Preview(Other.WithCurl(shown.Curl * 0.5f), 0.8f, shown).SameAs(shown)) return "몸이 없는데 확인하지 않은 모양을 보여 줌";
+        // 몸이 다 되면 뒤에서 확인한 모양이 나온다. 어떤 값이든 그 다리의 정확한 한계를 넘지 않아야 한다
         var exact = direct.Limit(Curled, 0.8f);
         for (int i = 0; i < 1000; i++)
         {

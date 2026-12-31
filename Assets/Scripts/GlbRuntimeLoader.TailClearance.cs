@@ -138,10 +138,10 @@ public partial class GlbRuntimeLoader
     // DogBodyAdjuster.SetValues가 부른다 (Limiter). 끝날 때까지 기다린다
     private TailAdjust LimitTail(DogBodyAdjust wanted) => tailLimiter?.Limit(wanted.Tail, wanted.LegRatio) ?? wanted.Tail;
 
-    // 끄는 동안의 어림값 (PreviewLimiter)
+    // 끄는 동안 확인한 모양 (PreviewLimiter)
     private TailAdjust PreviewTail(DogBodyAdjust wanted) => tailLimiter?.Preview(wanted.Tail, wanted.LegRatio, Adjuster.Effective.Tail) ?? wanted.Tail;
 
-    /// <summary>슬라이더를 끄는 동안 부른다: 바로 보여 주기만 하고 무거운 계산은 하지 않는다. 놓으면 CommitAdjust를 부른다</summary>
+    /// <summary>슬라이더를 끄는 동안 부른다: 기다리지 않는다. 꼬리는 안 닿는 것을 뒤에서 확인한 모양만 보여 주므로 조금 늦게 따라온다 (IsTailChecking). 놓으면 CommitAdjust를 부른다</summary>
     public void PreviewAdjust(DogBodyAdjust v) => Adjuster.PreviewValues(v);
 
     /// <summary>슬라이더를 놓았을 때: 꼬리 한계와 흔들기 폭을 뒤에서 정확히 계산하고, 끝나면 적용하고 그림자 범위를 고친다</summary>
@@ -160,13 +160,18 @@ public partial class GlbRuntimeLoader
         tailLimiter.Warm(v.Tail, v.LegRatio);
     }
 
+    /// <summary>끄는 동안 고른 꼬리 모양을 아직 확인하는 중 (보이는 꼬리가 늦음). 놓은 뒤의 계산은 IsAdjustPending</summary>
+    public bool IsTailChecking => tailLimiter != null && tailLimiter.IsChecking;
+
     /// <summary>CommitAdjust 계산이 아직 끝나지 않았음</summary>
     public bool IsAdjustPending => tailLimiter != null && tailLimiter.IsSolving;
 
     // Update에서 부른다
     private void FinishAdjustIfReady()
     {
-        if (tailLimiter != null && tailLimiter.TryFinish()) ApplyAdjust();
+        if (tailLimiter == null) return;
+        if (tailLimiter.TryFinish()) ApplyAdjust();
+        else if (tailLimiter.HasNewPreview) Adjuster.PreviewValues(Adjuster.Values);
     }
 
     private void ApplyAdjust()

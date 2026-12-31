@@ -1,6 +1,6 @@
 // "꼬리가 어디서든 몸에 안 닿음" 한계. 자세 묶음(DogPoseSet) 하나에 하나씩 만들고, 모델이 바뀌면 버리고 새로 만든다.
 // 들기·말림·길이를 줄이고 흔들기 폭도 같은 기준으로 줄인다. 계산은 TailLimitSolver가 하고, 여기서는
-// 마지막 결과 다시 쓰기, 끄는 동안의 어림값, 놓은 뒤 뒤에서 도는 계산, 다리를 바꾼 몸(TailLimitBody)으로 바꾸기를 맡는다. 화면과 로더를 모른다.
+// 마지막 결과 다시 쓰기, 끄는 동안 확인한 모양만 보여 주기(TailDrag), 놓은 뒤 뒤에서 도는 계산, 다리를 바꾼 몸(TailLimitBody)으로 바꾸기를 맡는다. 화면과 로더를 모른다.
 // 결과와 작업이 모두 이 안에 있어, 버린 뒤 늦게 끝난 계산이 새 모델에 섞이지 않는다.
 using System;
 using System.Collections.Generic;
@@ -193,6 +193,8 @@ public sealed class TailLimiter : IDisposable
     private CancellationTokenSource cancel;
     private (TailAdjust tail, float leg) taskInput;
     private Outcome last;                         // 마지막으로 정확히 계산한 값과 그 결과
+    private bool dragging, bodyIsNew;             // 끄는 중 / 끄는 동안 몸이 바뀌어 다시 물어봐야 함
+    private float dragLeg;
 
     private sealed class Outcome
     {
@@ -243,6 +245,7 @@ public sealed class TailLimiter : IDisposable
     public TailAdjust Limit(TailAdjust wanted, float leg)
     {
         CancelSolve();
+        StopDrag();
         if (Reuse(wanted, leg)) return last.Result.Value;
         AdoptBuilt();
         if (body.LegRatio != leg)
@@ -254,28 +257,41 @@ public sealed class TailLimiter : IDisposable
         return last.Result.Value;
     }
 
-    /// <summary>끄는 동안의 어림값. 흔들기는 한계를 찾을 때와 같은 가장 작은 폭으로 줄여 둔다 (idle을 다시 만드는 일도 처음 한 번뿐).
-    /// 고른 다리의 몸이 아직 없으면 보이는 모양을 지키고 더 말지 않는다</summary>
+    /// <summary>끄는 동안 보여 줄 값. 기다리지 않고, 안 닿는 것을 확인한 마지막 모양을 준다. 고른 값은 뒤에서 확인하며 HasNewPreview가 켜지면 다시 부른다.
+    /// 흔들기는 한계를 찾을 때와 같은 가장 작은 폭으로 줄여 둔다 (idle을 다시 만드는 일도 처음 한 번뿐). 고른 다리의 몸이 아직 없으면 보이는 모양을 그대로 둔다</summary>
     /// <param name="shown">지금 보이는 값</param>
     public TailAdjust Preview(TailAdjust wanted, float leg, TailAdjust shown)
     {
         CancelSolve();
         AdoptBuilt();
         if (building != null && buildingLeg != leg) CancelBuild();   // 꼬리만 끌면 몸은 계속 만든다
-        if (Reuse(wanted, leg)) return last.Result.Value;
-        WagScale = minWagScale;
-        if (body.LegRatio == leg)
+        StopDragIfOther(leg);
+        if (Reuse(wanted, leg))
         {
-            if (leg == 1f) return body.Solver.Preview(wanted, shown);
-            if (body.Solver.TryPreview(wanted, out var known)) return known;
+            StopDrag();
+            return last.Result.Value;
         }
-        return shown.WithCurl(Mathf.Min(wanted.Curl, shown.Curl));
+        WagScale = minWagScale;
+        dragging = true;
+        dragLeg = leg;
+        bodyIsNew = false;
+        if (body.LegRatio != leg) return shown;
+        body.Solver.Pause();   // 칸 채우기가 확인을 늦추지 않게
+        body.Drag.Ask(wanted);
+        return body.Drag.Take() ?? shown;
     }
+
+    /// <summary>끄는 동안 새로 확인한 모양이 있음. 손이 멈춰 있어도 들어오므로 매 프레임 보고, 켜져 있으면 같은 값으로 Preview를 다시 부른다</summary>
+    public bool HasNewPreview => dragging && body.LegRatio == dragLeg && (bodyIsNew || body.Drag.HasNew);
+
+    /// <summary>끄는 동안 고른 꼬리 값을 아직 확인하는 중이라 보이는 모양이 늦음</summary>
+    public bool IsChecking => dragging && (body.LegRatio == dragLeg ? bodyIsNew || body.Drag.HasNew || body.Drag.IsBusy : building != null);
 
     /// <summary>뒤에서 정확히 계산하기 시작한다. 다리가 바뀌었으면 몸부터 만든다. 마지막 계산과 같은 값이면 시작하지 않고 false (Limit이 그 결과를 바로 준다)</summary>
     public bool StartSolve(TailAdjust wanted, float leg)
     {
         CancelSolve();
+        StopDrag();
         if (HasResultFor(wanted, leg)) return false;
         AdoptBuilt();
         taskInput = (wanted, leg);
@@ -322,6 +338,7 @@ public sealed class TailLimiter : IDisposable
     {
         CancelSolve();
         CancelBuild();
+        StopDrag();
         body.Dispose();
     }
 
@@ -354,6 +371,18 @@ public sealed class TailLimiter : IDisposable
         WagScale = o.Result.WagScale;
         Ratio = o.Result.Ratio;
         LegTooClose = o.LegTooClose;
+        if (body.LegRatio == o.Leg) body.Drag.Reset(o.Result.Value);   // 다음에 끌 때 지금 보이는 모양에서 시작한다
+    }
+
+    private void StopDrag()
+    {
+        dragging = bodyIsNew = false;
+        body.Drag.Stop();
+    }
+
+    private void StopDragIfOther(float leg)
+    {
+        if (dragging && dragLeg != leg) StopDrag();
     }
 
     private void CancelSolve()
@@ -399,6 +428,8 @@ public sealed class TailLimiter : IDisposable
     {
         body.Dispose();
         body = next;
+        bodyIsNew = dragging;
+        if (last != null && last.Leg == next.LegRatio) next.Drag.Reset(last.Result.Value);
         if (next.LegTooClose) Debug.LogWarning($"[GlbLoader] TOO CLOSE (leg): {next.DescribeLeg(surface.BodyLength)}");
     }
 
