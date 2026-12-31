@@ -1,0 +1,6 @@
+{
+  "note": "두 강아지에 같은 설정. face = 면이 이미지를 똑바로 본 정도(코사인)가 앞 값 이하면 원래 무늬, 뒤 값 이상이면 B. side_eye = 옆 이미지에서 빼는 눈 둘레(눈 반지름의 배수). shrink/soft = 경계를 들이고 흐리는 횟수. trust_diff = 색 차이를 믿는 폭. contrast = 털결 세기 맞춤의 한계. guard = 가리는 것의 둘레를 넓히는 픽셀. soft_neck = 머리와 몸 경계의 폭. tight = 가려짐을 판단하는 깊이 여유의 배수",
+  "first": { "face": [0.35, 0.65], "side_eye": 2.0, "shrink": 1, "soft": 6, "trust_diff": 0.1, "contrast": [0.7, 1.5] },
+  "refine1": { "face": [0.35, 0.65], "side_eye": 3.0, "shrink": 1, "soft": 6, "trust_diff": 0.1, "contrast": [0.7, 1.5], "guard": 8, "soft_neck": 0.1 },
+  "refine2": { "face": [0.35, 0.65], "side_eye": 3.0, "shrink": 1, "soft": 6, "trust_diff": 0.1, "contrast": [0.7, 1.5], "guard": 8, "soft_neck": 0.1, "tight": 0.4 }
+}

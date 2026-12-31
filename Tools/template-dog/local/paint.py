@@ -2,6 +2,7 @@
 # 실행: blender -b --factory-startup --python paint.py -- job.json
 # job.json: {"test": points.json의 시험 하나, "glb": 틀, "camera": camera.json, "views": [정면, 옆, 뒤], "out": 앞말, "tune": {...}}
 import json
+import os
 import sys
 import time
 
@@ -299,6 +300,9 @@ def project(p, n, tail, texel):
     """표면의 점마다 각 이미지의 색(넓은 색, 털결)과 믿을 수 있는 정도를 구한다"""
     fx, fy = to_view(p, VIEWS['front'][1])
     head = (fy < neck_y + 0.05 * SIZE) & (-p[:, 1] > 0)
+    soft_neck = BLEND.get('soft_neck') if BLEND else None  # 머리와 몸의 경계를 한 줄로 자르지 않음
+    if soft_neck:
+        head = smooth(neck_y + soft_neck * SIZE, neck_y, fy) * smooth(-0.02, 0.06, -p[:, 1])
     res = []
     for v, (d, right) in VIEWS.items():
         for flip in ((1, -1) if v == 'side' else (1,)):
@@ -316,25 +320,41 @@ def project(p, n, tail, texel):
                 m = np.minimum.reduce([near(x, y, e1, eye * 0.3), near(x, y, e2, eye * 0.3), near(x, y, nose, eye * 0.42)])
                 w = w * (1 + 30 * smooth(1.3, 0.8, m) * head)
             if v == 'back':
-                w = w * np.where(fy < neck_y, 1, smooth(0.05, -0.1, fwd))
+                up = smooth(neck_y + soft_neck * SIZE, neck_y, fy) if soft_neck else fy < neck_y
+                w = w * (up + (1 - up) * smooth(0.05, -0.1, fwd))
             q = WARP[v](x, y)
             if v == 'side':
                 k = tail > 0.5
                 if k.any():
                     q[k] = tail_map(x[k], y[k])
             full, low, ok = IMG[v]
+            if BLEND:
+                near_hit = NEAR[v, flip][np.clip(ty, 0, SIZE - 1).astype(int), np.clip(tx, 0, SIZE - 1).astype(int)]
+                sure = smooth(*BLEND['face'], face) * smooth(-2.5 * TIGHT, -TIGHT, p @ dd - near_hit)
+            else:
+                sure = None
+            if BLEND and v == 'side':  # 옆 이미지의 눈은 쓰지 않는다. 눈은 정면 이미지가 맡고, 가려진 자리에 눈이 또 찍히는 것을 막음
+                c, r = pt('side', '눈')[2], np.mean(SHAPE['eye']) * BLEND['side_eye']
+                away = smooth(1.0, 1.5, np.hypot(q[:, 0] - c[0], q[:, 1] - c[1]) / r)
+                w = w * away
             w = w * (0.03 + 0.97 * smooth(0.5, 1.0, bilinear(ok, q[:, 0], q[:, 1])))
-            res.append((v, w.astype(np.float32), bilinear(full, q[:, 0], q[:, 1]), bilinear(low, q[:, 0], q[:, 1])))
+            res.append((v, w.astype(np.float32), bilinear(full, q[:, 0], q[:, 1]), bilinear(low, q[:, 0], q[:, 1]), sure))
     return res
 
 
+BLEND, NEAR = TUNE.get('blend'), {}
 ZB, TOL = {}, TUNE.get('depth_tol', 0.012)
+TIGHT = TOL * (BLEND or {}).get('tight', 1)  # 섞을 때 '가려지지 않았다'고 보는 깊이 여유
 for v, (d, right) in VIEWS.items():
     x, y = to_view(P, right)
     xy = np.stack([x, y], 1)[G]
     for flip in ((1, -1) if v == 'side' else (1,)):
         ZB[v, flip] = raster(xy, SIZE, SIZE, depth=(P @ (d * flip))[G])
-
+        if BLEND:  # 앞을 가리는 것(귀, 주둥이)의 둘레도 가려진 것으로 봄. 이미지와 틀이 조금 어긋나 옆의 색이 묻는 자리
+            z = ZB[v, flip].copy()
+            for _ in range(BLEND.get('guard', 0)):
+                z = np.maximum.reduce([z, np.roll(z, 1, 0), np.roll(z, -1, 0), np.roll(z, 1, 1), np.roll(z, -1, 1)])
+            NEAR[v, flip] = z
 
 def gains(res):
     """겹치는 곳에서 옆 이미지에 밝기를 맞춘다"""
@@ -394,6 +414,68 @@ keep = smooth(1.0, 1.4, feature) + (~is_head)
 if not CLEAN:
     b *= 1 + (DETAIL[:, None] - 1) * np.clip((1 - trust) * 0.8 + TUNE.get('hair', 0.0), 0, 1) * np.clip(keep, 0, 1)[:, None]
 save('B', b)
+
+
+def blend():
+    """잘 보이는 곳은 b, 안 보이거나 늘어나는 곳은 틀의 원래 무늬. 원래 무늬의 색을 b에 맞춘 뒤 부드럽게 섞는다"""
+    mat = body.data.materials[0].node_tree
+    img = next(l.from_node.image for n in mat.nodes if n.type == 'BSDF_PRINCIPLED' for l in n.inputs['Base Color'].links)
+    if img.size[0] != N:
+        img.scale(N, N)
+    old = load_image(img)[..., :3][MASK]
+    # 1) 얼마나 믿을지: 실제로 색을 준 이미지가 그 면을 얼마나 똑바로 봤는지
+    sure = lambda res: sum(r[1] * r[4] for r in res) / np.maximum(sum(r[1] for r in res), 1e-6) * smooth(0.02, 0.2, sum(r[1] for r in res))
+    sv = sure(vres)
+    for _ in range(BLEND['shrink']):  # 경계를 조금 안쪽으로 들인 뒤 부드럽게
+        low_n = np.full(K, 9.0)
+        np.minimum.at(low_n, E[:, 0], sv[E[:, 1]])
+        sv = np.minimum(sv, low_n)
+    for _ in range(BLEND['soft']):
+        sv = 0.5 * sv + 0.5 * spread(sv[:, None])[:, 0]
+    a = np.minimum(on_texels(sv), smooth(0.0, 0.6, sure(tres)))
+    hit = ZB['front', 1][np.clip(fy, 0, SIZE - 1).astype(int), np.clip(fx, 0, SIZE - 1).astype(int)]
+    a = np.maximum(a, smooth(1.5, 1.15, feature) * is_head * smooth(-2.5 * TIGHT, -TIGHT, -TP[:, 1] - hit))  # 눈과 코는 이미지의 것 하나만
+    # 2) 색 맞추기: 정점마다 평균 색의 차이를 구하고, 믿는 곳의 차이를 안 보이는 곳까지 이어 줌
+    gi, share = G[ti].ravel(), tb.ravel().astype(np.float64)
+    tw = np.maximum(np.bincount(gi, share, minlength=K), 1e-9)
+    to_v = lambda c: np.stack([np.bincount(gi, share * np.repeat(c[:, k], 3), minlength=K) for k in range(3)], 1) / tw[:, None]
+    ov, bv = to_v(old), to_v(b)
+    for _ in range(3):
+        ov, bv = 0.5 * ov + 0.5 * spread(ov), 0.5 * bv + 0.5 * spread(bv)
+    good = sv > 0.7
+    diff = bv - ov
+    base = np.median(diff[good], 0)
+    dist = np.linalg.norm(diff - base, axis=1)
+    k = (np.clip(sv * 2 - 0.4, 0, 1) * np.exp(-(dist / BLEND['trust_diff']) ** 2))[:, None]  # 무늬가 어긋난 곳(갈색과 검정)의 차이는 믿지 않음
+    d = np.tile(base, (K, 1))
+    for _ in range(800):
+        d = (k * diff + (1 - k) * spread(d) + 0.002 * base) / 1.002
+    # 3) 털결의 세기도 맞춤
+    ot, bt = on_texels(ov), on_texels(bv)
+    g = a > 0.9
+    ratio = float(np.clip(np.std((b - bt)[g]) / max(np.std((old - ot)[g]), 1e-4), *BLEND['contrast']))
+    new = ot + on_texels(d) + (old - ot) * ratio
+    save('blend', a[:, None] * b + (1 - a[:, None]) * new)
+    save('mask', np.repeat(a[:, None], 3, 1))
+    area = lambda m: round(100 * float(VAREA[m].sum() / VAREA.sum()), 1)
+    # 눈 자국 확인: 눈 바로 아래에서, 원래 무늬에 맞춘 색보다 얼마나 어두운가 (가장 어두운 5%의 경계, 0~255)
+    old_b = os.path.join(os.path.dirname(JOB['out']), 'old_B.png')
+    before = load_image(bpy.data.images.load(old_b))[..., :3][MASK]
+    out, want, marks = a[:, None] * b + (1 - a[:, None]) * new, ot + on_texels(d), {}
+    for name, c in (('화면 왼쪽 눈', e1), ('화면 오른쪽 눈', e2)):
+        m = is_head & (np.abs(fx - c[0]) < 0.3 * eye) & (fy > c[1] + 0.16 * eye) & (fy < c[1] + 0.47 * eye) & (TP[:, 1] < -0.05)
+        dark = lambda q: round(255 * float(np.percentile((q - want).mean(1)[m], 5)), 1)
+        side = np.maximum(tres[1][1], tres[2][1])[m] / np.maximum(sum(r[1] for r in tres)[m], 1e-6)
+        marks[name] = {'전의 B': dark(before), '섞은 것': dark(out), '원래 모델': dark(old + on_texels(d)), '옆 이미지 비율': round(float((side * a[m]).mean()), 2)}
+    rep = {'B_percent': area(sv > 0.9), 'old_percent': area(sv < 0.1), 'color_shift_median': np.round(base * 255, 1).tolist(), 'color_shift_p5_p95': np.round(np.percentile(d * 255, [5, 95], axis=0), 1).tolist(), 'hair_contrast': round(ratio, 2), 'under_eye': marks}
+    with open(f"{JOB['out']}_blend.json", 'w', encoding='utf-8') as f:
+        json.dump(rep, f, ensure_ascii=False, indent=1)
+    print('PAINT_OK', json.dumps(rep, ensure_ascii=False))
+
+
+if BLEND:
+    blend()
+    sys.exit(0)
 T2 = time.perf_counter()
 
 if TUNE.get('only_B'):
