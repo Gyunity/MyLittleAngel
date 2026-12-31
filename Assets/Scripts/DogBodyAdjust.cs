@@ -22,6 +22,8 @@ public class DogBodyAdjust
 
     /// <summary>머리 크기 배율 (1 = 원래). 범위는 쓸 때 HeadPart가 건다</summary>
     [JsonProperty("headSize"), JsonConverter(typeof(ScaleConverter))] public float HeadSize = 1f;
+    /// <summary>다리 비율 (1 = 원래). 범위와 0.05 단위는 쓸 때 LegPart가 건다</summary>
+    [JsonProperty("legRatio"), JsonConverter(typeof(ScaleConverter))] public float LegRatio = 1f;
 
     /// <summary>꼬리 값만 꺼내거나 바꾼다. 다른 부위의 값은 그대로 (파일에는 위의 세 칸으로 저장)</summary>
     [JsonIgnore]
@@ -34,7 +36,7 @@ public class DogBodyAdjust
     public DogBodyAdjust Clone() => (DogBodyAdjust)MemberwiseClone();
 
     /// <summary>모든 부위의 값이 같음 ("저장 안 됨" 표시용). 새 부위의 값을 넣으면 여기에도 넣는다. 꼬리 계산은 TailAdjust.SameAs를 쓴다</summary>
-    public bool SameAs(DogBodyAdjust o) => Tail.SameAs(o.Tail) && HeadSize.Equals(o.HeadSize);
+    public bool SameAs(DogBodyAdjust o) => Tail.SameAs(o.Tail) && HeadSize.Equals(o.HeadSize) && LegRatio.Equals(o.LegRatio);
 }
 
 /// <summary>배율을 읽는다. 숫자가 아니면 1. 기본 방식은 이 값 하나 때문에 job.json 전체를 읽지 못한다</summary>

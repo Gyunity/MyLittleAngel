@@ -34,6 +34,7 @@ public class DogBodyAdjusterEditor : Editor
         if (adjuster.IsLimited)
             EditorGUILayout.HelpBox($"몸에 닿지 않게 줄였습니다. 고른 값: 들기 {limits.Lift(v.Tail):0}, 말림 {limits.Curl(v.Tail):0}, 길이 {limits.Length(v.Tail):0.00}", MessageType.Info);
         v.HeadSize = Slider("머리 크기 (배)", adjuster.Head.CanSize, adjuster.Effective.HeadSize, HeadPart.MinSize, HeadPart.MaxSize, v.HeadSize, ref changed);
+        v.LegRatio = Slider("다리 비율 (배)", adjuster.Leg.CanScale, adjuster.Effective.LegRatio, LegPart.MinRatio, LegPart.MaxRatio, v.LegRatio, ref changed, LegPart.Snap);
         if (!loader.isActiveAndEnabled)
             EditorGUILayout.HelpBox("강아지가 꺼져 있습니다. Game 화면에서 바닥을 클릭해 놓으세요", MessageType.Info);
 
@@ -67,13 +68,16 @@ public class DogBodyAdjusterEditor : Editor
     }
 
     // 바꾸지 않았으면 원래 값을 돌려준다 (이 모델의 제한 때문에 깎인 값이 저장되지 않게)
-    private static float Slider(string label, bool enabled, float shown, float min, float max, float stored, ref bool changed)
+    private static float Slider(string label, bool enabled, float shown, float min, float max, float stored, ref bool changed,
+        Func<float, float> snap = null)
     {
         using (new EditorGUI.DisabledScope(!enabled))
         {
             EditorGUI.BeginChangeCheck();
             float next = EditorGUILayout.Slider(label, shown, min, enabled ? max : min + 1f);
             if (!EditorGUI.EndChangeCheck()) return stored;
+            if (snap != null) next = snap(next);
+            if (snap != null && next == shown) return stored;
             changed = true;
             return next;
         }

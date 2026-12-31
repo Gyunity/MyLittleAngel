@@ -52,7 +52,7 @@ public static class DogBodyAdjusterCheck
             ("머리 + 꼬리: 쌓이지 않고, Restore와 Reset 뒤 둘 다 원래 자세", HeadAndTailRestore),
             ("머리만 바꾸면 꼬리 한계에 넘기는 값과 결과가 그대로", HeadKeepsTailLimit),
             ("머리 저장: 숫자가 아니면 1, 다른 값과 job은 그대로 읽음", HeadStorage),
-        };
+        }.Concat(DogLegPartCheck.Checks);
         var sb = new StringBuilder("[DogBodyAdjusterCheck]\n");
         bool all = true;
         foreach (var (name, body) in checks)
@@ -69,7 +69,7 @@ public static class DogBodyAdjusterCheck
 
     // ---------- 가짜 강아지 ----------
 
-    private sealed class Rig : IDisposable
+    internal sealed class Rig : IDisposable
     {
         public readonly GameObject Go;
         public readonly DogBodyAdjuster Adjuster;
@@ -78,7 +78,8 @@ public static class DogBodyAdjusterCheck
         private readonly AnimationClip walk, idle;
 
         /// <param name="tailUnderRoot">꼬리를 hips가 아니라 root에 붙임 (12/22 v3i2 시험 포메)</param>
-        public Rig(int tailBones, bool tailUnderRoot = false, bool alsoRootTail = false)
+        /// <param name="legBones">다리 하나의 뼈 수. 2보다 크면 사이에 방향이 제각각인 뼈를 넣는다</param>
+        public Rig(int tailBones, bool tailUnderRoot = false, bool alsoRootTail = false, int legBones = 2)
         {
             Go = new GameObject("DogBodyAdjusterCheck") { hideFlags = HideFlags.HideAndDontSave };
             var root = Bone("root", Go.transform, new Vector3(0, 0.25f, 0), new Vector3(10, 0, 0));
@@ -92,9 +93,9 @@ public static class DogBodyAdjusterCheck
             {
                 float x = s == "L" ? -0.05f : 0.05f;
                 var front = Bone("clavicle." + s, chest, new Vector3(x, 0, 0), Vector3.zero);
-                Bone("frontToe." + s, front, new Vector3(0, -0.2f, 0), Vector3.zero);
+                Bone("frontToe." + s, Middle(front, "frontMid", s, legBones - 2), new Vector3(0, -0.2f, 0), Vector3.zero);
                 var rear = Bone("rearUpr." + s, hips, new Vector3(x, 0, 0), Vector3.zero);
-                Bone("rearToe." + s, rear, new Vector3(0, -0.2f, 0), Vector3.zero);
+                Bone("rearToe." + s, Middle(rear, "rearMid", s, legBones - 2), new Vector3(0, -0.2f, 0), Vector3.zero);
             }
             // 뒤로 곧게 뻗은 꼬리. 뼈마다 로컬 축이 다르게 돌아가 있어도 결과가 같아야 함
             var parent = tailUnderRoot ? root : hips;
@@ -119,6 +120,19 @@ public static class DogBodyAdjusterCheck
             t.localPosition = pos;
             t.localRotation = Quaternion.Euler(euler);
             return t;
+        }
+
+        private static Transform Middle(Transform parent, string name, string side, int count)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                var from = parent.position;
+                parent = Bone($"{name}{i}.{side}", parent, Vector3.zero, Vector3.zero);
+                // 마지막 뼈는 돌리지 않아 발끝이 똑바로 아래에 온다
+                parent.SetPositionAndRotation(from + new Vector3(0.005f, -0.06f, i % 2 == 0 ? 0.03f : -0.04f),
+                    i == count - 1 ? Quaternion.identity : Quaternion.Euler(35f + 50f * i, 20f, -40f));
+            }
+            return parent;
         }
 
         // 실제 걷기·idle처럼 모든 뼈의 위치와 회전을 쓰는 클립
@@ -162,11 +176,11 @@ public static class DogBodyAdjusterCheck
         }
     }
 
-    private static DogBodyAdjust Adjust(float lift, float curl, float length) =>
+    internal static DogBodyAdjust Adjust(float lift, float curl, float length) =>
         new() { TailLift = lift, TailCurl = curl, TailLength = length };
 
     // 두 자세의 가장 큰 차이 (성분 값). 0이면 비트까지 같음
-    private static float Diff((Vector3 p, Quaternion r, Vector3 s)[] a, (Vector3 p, Quaternion r, Vector3 s)[] b)
+    internal static float Diff((Vector3 p, Quaternion r, Vector3 s)[] a, (Vector3 p, Quaternion r, Vector3 s)[] b)
     {
         float max = 0f;
         for (int i = 0; i < a.Length; i++)
@@ -179,10 +193,10 @@ public static class DogBodyAdjusterCheck
         return max;
     }
 
-    private static string Near(string what, float actual, float expected, float tolerance = 0.01f) =>
+    internal static string Near(string what, float actual, float expected, float tolerance = 0.01f) =>
         Mathf.Abs(actual - expected) <= tolerance ? null : $"{what}: {actual} (기대 {expected})";
 
-    private static string First(params string[] errors) => errors.FirstOrDefault(e => e != null);
+    internal static string First(params string[] errors) => errors.FirstOrDefault(e => e != null);
 
     // ---------- 점검 ----------
 
@@ -435,7 +449,7 @@ public static class DogBodyAdjusterCheck
     private static string FileFormat()
     {
         string keys = string.Join(",", JObject.FromObject(Adjust(1, 2, 1.1f)).Properties().Select(p => p.Name));
-        if (keys != "version,tailLift,tailCurl,tailLength,headSize") return $"저장 키가 바뀜: {keys}";
+        if (keys != "version,tailLift,tailCurl,tailLength,headSize,legRatio") return $"저장 키가 바뀜: {keys}";
         var old = JsonConvert.DeserializeObject<DogBodyAdjust>("{\"version\":1,\"tailLift\":40.0,\"tailCurl\":123.0,\"tailLength\":1.1}");
         string error = First(Near("예전 들기", old.TailLift, 40), Near("예전 말림", old.TailCurl, 123), Near("예전 길이", old.TailLength, 1.1f), Near("예전 머리", old.HeadSize, 1, 0f));
         if (error != null) return error;

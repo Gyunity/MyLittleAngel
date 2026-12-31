@@ -1,4 +1,4 @@
-// 27일차: 부위 조절 디버그 슬라이더 (꼬리 들기·말림·길이, 머리 크기). 에디터와 Development Build에서만 스스로 생긴다 (씬 수정 없음).
+// 27일차: 부위 조절 디버그 슬라이더 (꼬리 들기·말림·길이, 머리 크기, 다리 비율). 에디터와 Development Build에서만 스스로 생긴다 (씬 수정 없음).
 // 강아지가 꺼져 있어도(배치 전) 보이도록 강아지와 따로 만든 오브젝트에 붙는다.
 // 다른 디버그 패널처럼 IMGUI, 화면 글자는 영어.
 using UnityEngine;
@@ -6,7 +6,7 @@ using UnityEngine.SceneManagement;
 
 public class DogAdjustPanel : MonoBehaviour, IScreenBlocker
 {
-    const float ButtonWidth = 80f, PanelWidth = 250f, PanelHeight = 470f, TestResultHeight = 180f, Margin = 8f;   // 가상 좌표 (짧은 변 400 기준)
+    const float ButtonWidth = 80f, PanelWidth = 250f, PanelHeight = 515f, TestResultHeight = 180f, Margin = 8f;   // 가상 좌표 (짧은 변 400 기준)
     Rect panelScreenRect;
     int panelFrame = -10;
 
@@ -128,6 +128,7 @@ public class DogAdjustPanel : MonoBehaviour, IScreenBlocker
             (adjuster.IsLimited ? "  (limited)" : ""));
 
         v.HeadSize = Slider("Head size x", adjuster.Head.CanSize, adjuster.Effective.HeadSize, HeadPart.MinSize, HeadPart.MaxSize, "0.00", v.HeadSize, ref changed);
+        v.LegRatio = Slider("Leg ratio x", adjuster.Leg.CanScale, adjuster.Effective.LegRatio, LegPart.MinRatio, LegPart.MaxRatio, "0.00", v.LegRatio, ref changed, LegPart.Snap);
 
         GUILayout.BeginHorizontal();
         if (GUILayout.Button("Reset", GUILayout.Height(28f))) { v = new DogBodyAdjust(); changed = true; }
@@ -155,11 +156,14 @@ public class DogAdjustPanel : MonoBehaviour, IScreenBlocker
     }
 
     // 바꾸지 않았으면 저장된 원래 값(stored)을 그대로 돌려준다 (이 모델의 제한 때문에 값이 깎여 저장되지 않게)
-    static float Slider(string label, bool enabled, float shown, float min, float max, string format, float stored, ref bool changed)
+    // snap: 단위가 있는 값을 맞추는 함수. 같은 단위 안에서 끄는 동안은 바뀌지 않은 것으로 본다
+    static float Slider(string label, bool enabled, float shown, float min, float max, string format, float stored, ref bool changed,
+        System.Func<float, float> snap = null)
     {
         GUILayout.Label(enabled ? $"{label}: {shown.ToString(format)}  ({min.ToString(format)} ~ {max.ToString(format)})" : $"{label}: not available");
         if (!enabled) return stored;
         float next = GUILayout.HorizontalSlider(shown, min, max, GUILayout.Height(18f));
+        if (snap != null) next = snap(next);
         if (Mathf.Approximately(next, shown)) return stored;
         changed = true;
         return next;

@@ -1,4 +1,4 @@
-// 27일차: 애니메이션이 정한 자세 위에 부위 조절을 덧씌운다. 여기서는 값 보관과 순서만 맡고, 뼈에 거는 일은 부위 클래스(TailPart)가 한다.
+// 27일차: 애니메이션이 정한 자세 위에 부위 조절을 덧씌운다. 여기서는 값 보관과 순서만 맡고, 뼈에 거는 일은 부위 클래스(TailPart, HeadPart, LegPart)가 한다.
 // 걷기와 코드 idle 클립이 모든 뼈의 위치·회전·크기를 매 프레임 덮어쓰므로 순서는
 //   Update(되돌리기) → 애니메이션 → LateUpdate(덧씌우기).
 // 되돌리기가 있어서 애니메이션이 멈춰 뼈를 다시 쓰지 않는 프레임에도 값이 쌓이지 않는다.
@@ -11,7 +11,7 @@ public interface IDogBodyPart
 {
     /// <summary>새 모델의 뼈에 연결. 애니메이션을 재생하기 전 기본 자세에서 부른다</summary>
     void Bind(DogBoneMap map);
-    /// <summary>연결을 끊는다. 이전 모델 뼈는 곧 지워지므로 되돌리지 않는다</summary>
+    /// <summary>연결을 끊는다. 이전 모델 뼈는 곧 지워지므로 되돌리지 않아도 된다. 모델에 붙인 것이 있으면 치운다</summary>
     void Unbind();
     /// <summary>v에서 자기 부위의 값만 이 모델의 제한 안으로 바꾼다</summary>
     void Clamp(DogBodyAdjust v);
@@ -30,9 +30,10 @@ public class DogBodyAdjuster : MonoBehaviour
 {
     public TailPart Tail { get; } = new();
     public HeadPart Head { get; } = new();
+    public LegPart Leg { get; } = new();
     private IDogBodyPart[] parts;
     // 덧씌우는 순서. 되돌리기는 반대 순서
-    private IDogBodyPart[] Parts => parts ??= new IDogBodyPart[] { Tail, Head };
+    private IDogBodyPart[] Parts => parts ??= new IDogBodyPart[] { Tail, Head, Leg };
 
     /// <summary>고른 값 (제한 걸기 전)</summary>
     public DogBodyAdjust Values { get; private set; } = new();
