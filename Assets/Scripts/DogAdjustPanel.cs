@@ -6,7 +6,7 @@ using UnityEngine.SceneManagement;
 
 public class DogAdjustPanel : MonoBehaviour, IScreenBlocker
 {
-    const float ButtonWidth = 80f, PanelWidth = 250f, PanelHeight = 515f, TestResultHeight = 180f, Margin = 8f;   // 가상 좌표 (짧은 변 400 기준)
+    const float ButtonWidth = 80f, PanelWidth = 250f, PanelHeight = 625f, TestResultHeight = 180f, Margin = 8f;   // 가상 좌표 (짧은 변 400 기준)
     Rect panelScreenRect;
     int panelFrame = -10;
 
@@ -18,6 +18,10 @@ public class DogAdjustPanel : MonoBehaviour, IScreenBlocker
     bool open;
     bool refreshNeeded;
     DogFrameTest frameTest;
+#pragma warning disable UAC0009   // DogTiming.cs 참고
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+    DogTiming timing;
+#endif
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
     static void Init()
@@ -40,6 +44,10 @@ public class DogAdjustPanel : MonoBehaviour, IScreenBlocker
         instance = new GameObject("DogAdjustPanel (debug)").AddComponent<DogAdjustPanel>();
         instance.loader = found;
         instance.wander = FindAnyObjectByType<DogWander>();
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+        instance.timing = instance.gameObject.AddComponent<DogTiming>();
+        instance.timing.Bind(found);
+#endif
     }
 
     void Awake() => frameTest = gameObject.AddComponent<DogFrameTest>();
@@ -144,6 +152,9 @@ public class DogAdjustPanel : MonoBehaviour, IScreenBlocker
         GUILayout.EndHorizontal();
         GUILayout.Label(adjuster.HasUnsavedChanges ? "Not saved" : "Saved");
 
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+        timing.DrawContents();
+#endif
         GUILayout.Label($"Skin weights: {(int)QualitySettings.skinWeights} per vertex");
         GUI.enabled = !frameTest.Running;
         if (GUILayout.Button("Frame test 2 vs 4 (40s)", GUILayout.Height(28f))) frameTest.Begin();

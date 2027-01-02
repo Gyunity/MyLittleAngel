@@ -179,6 +179,12 @@ public partial class GlbRuntimeLoader
     /// <summary>CommitAdjust 계산이 아직 끝나지 않았음</summary>
     public bool IsAdjustPending => tailLimiter != null && tailLimiter.IsSolving;
 
+    /// <summary>그중 몸을 만드는 중</summary>
+    public bool IsTailBuilding => tailLimiter != null && tailLimiter.IsBuilding;
+
+    /// <summary>슬라이더를 끄는 중 (PreviewAdjust 뒤, CommitAdjust 전)</summary>
+    public bool IsTailDragging => tailLimiter != null && tailLimiter.IsDragging;
+
     // Update에서 부른다
     private void FinishAdjustIfReady()
     {

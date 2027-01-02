@@ -179,6 +179,12 @@ public sealed class TailLimiter : IDisposable
         return true;
     }
 
+    /// <summary>뒤에서 몸을 만드는 중 (다리를 바꿨거나 처음)</summary>
+    public bool IsBuilding => building is { IsCompleted: false };
+
+    /// <summary>끄는 중 (Preview를 부른 뒤 놓기 전)</summary>
+    public bool IsDragging => dragging;
+
     /// <summary>StartSolve 계산이 아직 끝나지 않았음</summary>
     public bool IsSolving => task != null;
 

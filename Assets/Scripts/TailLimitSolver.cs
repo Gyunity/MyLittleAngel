@@ -94,12 +94,26 @@ public sealed class TailLimitSolver : IDisposable
 
     // 화면 그리기와 다투지 않게 줄여 쓴다. 폰은 AR 추적도 함께 돌아 고정한 수를 쓴다 (3-3에서 폰으로 재서 정한다)
 #if (UNITY_ANDROID || UNITY_IOS) && !UNITY_EDITOR
-    public static int BackgroundThreads => 2;
+    private static int DefaultThreads => 2;
     private static int FillThreads => 1;
 #else
-    public static int BackgroundThreads => Mathf.Max(1, Environment.ProcessorCount / 2);
+    private static int DefaultThreads => Mathf.Max(1, Environment.ProcessorCount / 2);
     private static int FillThreads => Mathf.Max(1, Environment.ProcessorCount / 4);
 #endif
+
+#pragma warning disable UAC0009   // DogTiming.cs 참고
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+    /// <summary>폰에서 스레드 수를 바꿔 재 보는 시험용 (DogTiming). 0이면 기본. AR과 방을 오가도 남고 앱을 켤 때 기본으로 돌아간다. 결과 값은 스레드 수와 관계없이 같다</summary>
+    public static int TestThreads { get; set; }
+
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+    private static void ResetTestThreads() => TestThreads = 0;
+
+    public static int BackgroundThreads => TestThreads > 0 ? TestThreads : DefaultThreads;
+#else
+    public static int BackgroundThreads => DefaultThreads;
+#endif
+#pragma warning restore UAC0009
 
     /// <summary>칸 채우기를 쉰다. 구하던 칸은 버리고, 다음 Warm에서 이어 간다</summary>
     public void Pause()
