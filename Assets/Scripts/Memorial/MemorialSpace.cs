@@ -17,6 +17,7 @@ public class MemorialSpace : MonoBehaviour
     SpaceSwitchButton toAr;
     PhotoFrameEditor frameEditor;
     MemorialData data;
+    IFloor floor;   // 테마가 바뀌면 걷는 범위도 새로 생기므로 강아지를 불러올 때마다 만든다
 
     void Awake()
     {
@@ -56,6 +57,7 @@ public class MemorialSpace : MonoBehaviour
         var theme = RoomTheme.Get(data.Theme);
         if (theme != room.Theme) room.Build(theme, cam);
         room.PlaceItems(data);
+        floor = new PlaneFloor(cam, room.Area);
 
         dogRoot.SetPositionAndRotation(Vector3.zero, Quaternion.LookRotation(Vector3.back));   // 카메라 쪽을 봄
         wander.Begin(dogRoot, dog, room.Area);
@@ -72,9 +74,7 @@ public class MemorialSpace : MonoBehaviour
             frameEditor.Open(photo, data, dog.LoadedPath, () => room.PlaceItems(data));
             return;
         }
-        if (!new Plane(Vector3.up, Vector3.zero).Raycast(ray, out float distance)) return;
-        var point = ray.GetPoint(distance);
-        if (room.Area.Contains(point)) wander.Call(point);   // 벽이나 방 밖을 누르면 무시
+        if (floor != null && floor.TryGetPoint(screenPos, out var pose)) wander.Call(pose.position);   // 벽이나 방 밖을 누르면 무시
     }
 
     bool IsDogHit(Ray ray)

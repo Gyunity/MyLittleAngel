@@ -12,7 +12,7 @@ public class DogWander : MonoBehaviour
 
     Transform root;
     GlbRuntimeLoader dog;
-    WalkArea area;
+    IWalkArea area;
     DogWalker walker;
     float rest;
 
@@ -23,7 +23,7 @@ public class DogWander : MonoBehaviour
     public bool Paused { get; set; }
 
     /// <summary>강아지를 불러온 뒤에 부른다. 다시 불러온 뒤에도 다시 부른다</summary>
-    public void Begin(Transform dogRoot, GlbRuntimeLoader loader, WalkArea walkArea)
+    public void Begin(Transform dogRoot, GlbRuntimeLoader loader, IWalkArea walkArea)
     {
         End();
         root = dogRoot;

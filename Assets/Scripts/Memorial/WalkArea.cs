@@ -2,7 +2,7 @@
 using System.Collections.Generic;
 using UnityEngine;
 
-public class WalkArea
+public class WalkArea : IWalkArea
 {
     /// <summary>방 바닥 (x, z)</summary>
     public readonly Rect Floor;
