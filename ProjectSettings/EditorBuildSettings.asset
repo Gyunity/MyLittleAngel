@@ -14,6 +14,9 @@ EditorBuildSettings:
   - enabled: 1
     path: Assets/Scenes/MemorialSpace.unity
     guid: 2d9827079086e2749be3b0e77e454933
+  - enabled: 1
+    path: Assets/Scenes/PlaceSpace.unity
+    guid: d340f8c94c194e71be05a366dbf41ae3
   m_configObjects:
     UnityEditor.XR.ARCore.ARCoreSettings: {fileID: 11400000, guid: 10ed3e89b9097894cbb511f2c90d880d, type: 2}
     com.unity.input.settings.actions: {fileID: -944628639613478452, guid: 052faaac586de48259a63d0c4782560b, type: 3}

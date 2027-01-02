@@ -1,8 +1,9 @@
-// 추억의 장소 계산(PlaceCamera, PolygonWalkArea, PlaneFloor) 점검. Play·모델·네트워크가 필요 없다.
+// 추억의 장소 계산(PlaceCamera, PolygonWalkArea, PlaneFloor)과 사진 읽기(PlacePhoto), 배경 맞추기(PlaceBackdrop) 점검. Play·모델·네트워크가 필요 없다.
 // 에디터: 메뉴 Tools/Dog/추억의 장소 점검
 // 배치:  Unity -batchmode -projectPath . -executeMethod PlaceCheck.RunBatch -logFile <log>
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Text;
 using UnityEditor;
@@ -39,6 +40,10 @@ public static class PlaceCheck
         ("걷는 범위: 고른 점은 모두 안쪽이고 너무 가깝지 않음", Picks),
         ("걷는 범위: 넓이가 없는 바닥은 받지 않음", RejectsEmpty),
         ("평평한 바닥: 나누기 전 방의 계산과 같음", FloorSameAsBefore),
+        ("첫값: 어떤 비율의 사진에서도 걸을 바닥과 설 자리가 있음", DefaultsWork),
+        ("배경: 사진 비율이 그대로이고, 바닥의 점이 사진의 그 자리에 보임", BackdropKeepsShape),
+        ("사진: 폰의 회전 표시(EXIF)대로 바로 섬", PhotoStandsUp),
+        ("사진: 큰 사진은 비율대로 줄이고, 못 읽는 파일은 예외를 내고 그림을 남기지 않음", PhotoShrinksOrFails),
     };
 
     [MenuItem("Tools/Dog/추억의 장소 점검")]
@@ -345,5 +350,158 @@ public static class PlaceCheck
             }
             return hits is 0 or 500 ? $"시험이 치우침 (바닥 {hits}번)" : null;
         });
+    }
+
+    // ---------- 사진과 배경 ----------
+
+    private static string DefaultsWork()
+    {
+        foreach (float aspect in new[] { 0.4f, 0.5625f, 0.75f, 1f, 1.333f, 1.778f, 3f })
+        {
+            var draft = new PlaceDraft(aspect);
+            var area = new PolygonWalkArea(draft.Camera.FloorPolygon(draft.Corners));
+            if (!draft.Camera.TryGetFloor(draft.Start, out var start) || !area.Contains(start)) return $"비율 {aspect}: 설 자리가 바닥 밖";
+            if (!area.TryPick(area.Clamp(start, 0.4f), 0.4f, 0.5f, out _)) return $"비율 {aspect}: 걸을 곳이 없음";
+        }
+        return null;
+    }
+
+    private static string BackdropKeepsShape()
+    {
+        foreach (float aspect in new[] { 0.5625f, 0.75f, 1f, 1.333f, 1.778f })
+            foreach (float screen in new[] { 0.45f, 0.5625f, 1f, 1.778f, 2.2f })
+            {
+                string where = $"사진 {aspect}, 화면 {screen}";
+                var area = PlaceBackdrop.PhotoArea(aspect, screen);
+                string error = First(Near("비율", area.width * screen / area.height, aspect, 1e-3f), Near("꽉 찬 쪽", Mathf.Max(area.width, area.height), 1f, 1e-4f));
+                if (error != null) return $"{where}: {error}";
+                var place = new PlaceDraft(aspect).Camera;
+                error = WithCamera(place, cam =>
+                {
+                    cam.aspect = screen;
+                    cam.fieldOfView = PlaceBackdrop.ScreenFov(place, screen);
+                    for (int i = 0; i < 30; i++)
+                    {
+                        var photo = new Vector2(Random.value, Random.Range(0.6f, 1f));
+                        place.TryGetFloor(photo, out var floor);
+                        var v = cam.WorldToViewportPoint(floor);
+                        var want = new Vector2(area.xMin + photo.x * area.width, area.yMax - photo.y * area.height);
+                        if (((Vector2)v - want).magnitude > 1e-3f) return $"사진 {photo}의 바닥이 {v}에 보임 (기대 {want})";
+                    }
+                    return null;
+                });
+                if (error != null) return $"{where}: {error}";
+            }
+        return null;
+    }
+
+    private static readonly Color32[] CornerColors = { new(255, 0, 0, 255), new(0, 255, 0, 255), new(0, 0, 255, 255), new(255, 255, 255, 255) };
+
+    // 바로 세웠을 때 가로 w, 세로 h이고 왼쪽 위·오른쪽 위·왼쪽 아래·오른쪽 아래가 빨강·초록·파랑·흰색인 사진.
+    // 폰처럼 픽셀은 누인 채 두고 회전 표시만 넣는다
+    private static byte[] PhonePhoto(int w, int h, int orientation)
+    {
+        bool lying = orientation >= 5;
+        int cols = lying ? h : w, rows = lying ? w : h;
+        var texture = new Texture2D(cols, rows, TextureFormat.RGB24, false);
+        try
+        {
+            var px = new Color32[cols * rows];
+            for (int row = 0; row < rows; row++)
+                for (int col = 0; col < cols; col++)
+                {
+                    // EXIF 규격: 6은 첫 줄이 오른쪽·첫 칸이 위, 8은 첫 줄이 왼쪽·첫 칸이 아래, 3은 첫 줄이 아래·첫 칸이 오른쪽
+                    var (x, y) = orientation switch { 6 => (w - 1 - row, col), 8 => (row, h - 1 - col), 3 => (w - 1 - col, h - 1 - row), _ => (col, row) };
+                    px[(rows - 1 - row) * cols + col] = CornerColors[(x < w / 2 ? 0 : 1) + (y < h / 2 ? 0 : 2)];
+                }
+            texture.SetPixels32(px);
+            var jpeg = texture.EncodeToJPG(95);
+            var exif = new byte[] { 0xFF, 0xE1, 0, 34, (byte)'E', (byte)'x', (byte)'i', (byte)'f', 0, 0, (byte)'M', (byte)'M', 0, 42, 0, 0, 0, 8,
+                0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, (byte)orientation, 0, 0, 0, 0, 0, 0 };
+            return jpeg.Take(2).Concat(exif).Concat(jpeg.Skip(2)).ToArray();
+        }
+        finally { Object.DestroyImmediate(texture); }
+    }
+
+    private static T WithFile<T>(string name, byte[] bytes, Func<string, T> body)
+    {
+        var path = Path.GetFullPath(Path.Combine(Application.dataPath, "..", "Temp", name));
+        File.WriteAllBytes(path, bytes);
+        try { return body(path); }
+        finally { File.Delete(path); }
+    }
+
+    private static string PhotoStandsUp()
+    {
+        foreach (int orientation in new[] { 1, 3, 6, 8 })
+            foreach (var (w, h) in new[] { (64, 96), (96, 64) })
+            {
+                string error = WithFile("PlaceCheck.jpg", PhonePhoto(w, h, orientation), path =>
+                {
+                    var photo = PlacePhoto.Load(path, 1024);
+                    try
+                    {
+                        if (photo.width != w || photo.height != h) return $"{photo.width}x{photo.height} (기대 {w}x{h})";
+                        if (photo.isReadable) return "메모리에 사본이 남음";
+                        var px = ReadPixels(photo);
+                        for (int i = 0; i < 4; i++)
+                        {
+                            Color32 c = px[(i < 2 ? h * 3 / 4 : h / 4) * w + (i % 2 == 0 ? w / 4 : w * 3 / 4)], want = CornerColors[i];
+                            if (Mathf.Abs(c.r - want.r) + Mathf.Abs(c.g - want.g) + Mathf.Abs(c.b - want.b) > 60) return $"{i}번 모서리 색 {c} (기대 {want})";
+                        }
+                        return null;
+                    }
+                    finally { Object.DestroyImmediate(photo); }
+                });
+                if (error != null) return $"표시 {orientation}, {w}x{h}: {error}";
+            }
+        return null;
+    }
+
+    private static Color32[] ReadPixels(Texture2D texture)
+    {
+        var rt = RenderTexture.GetTemporary(texture.width, texture.height, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
+        var copy = new Texture2D(texture.width, texture.height, TextureFormat.RGBA32, false);
+        var before = RenderTexture.active;
+        try
+        {
+            Graphics.Blit(texture, rt);
+            RenderTexture.active = rt;
+            copy.ReadPixels(new Rect(0, 0, rt.width, rt.height), 0, 0);
+            return copy.GetPixels32();
+        }
+        finally
+        {
+            RenderTexture.active = before;
+            RenderTexture.ReleaseTemporary(rt);
+            Object.DestroyImmediate(copy);
+        }
+    }
+
+    private static int PhotoCount() => Resources.FindObjectsOfTypeAll<Texture2D>().Count(t => t.name == PlacePhoto.TextureName);
+
+    private static string PhotoShrinksOrFails()
+    {
+        string error = First(Near("작은 화면", PlacePhoto.SideFor(300, 500), 1024), Near("폰", PlacePhoto.SideFor(1080, 1920), 1920), Near("큰 화면", PlacePhoto.SideFor(1440, 3200), 2048));
+        if (error != null) return error;
+        int before = PhotoCount();
+        error = WithFile("PlaceCheck.jpg", PhonePhoto(1500, 2000, 6), path =>
+        {
+            var photo = PlacePhoto.Load(path, 1024);
+            try { return photo.width == 768 && photo.height == 1024 ? null : $"1500x2000 → {photo.width}x{photo.height} (기대 768x1024)"; }
+            finally { Object.DestroyImmediate(photo); }
+        });
+        if (error != null) return error;
+        foreach (var (name, bytes) in new[] { ("PlaceCheck.jpg", new byte[] { 1, 2, 3 }), ("PlaceCheck.png", new byte[0]), ("PlaceCheck.heic", new byte[] { 1 }) })
+        {
+            error = WithFile(name, bytes, path =>
+            {
+                try { PlacePhoto.Load(path, 1024); }
+                catch (ArgumentException) { return null; }
+                return $"{name}: 깨진 파일을 받아들임";
+            });
+            if (error != null) return error;
+        }
+        return PhotoCount() == before ? null : "지우지 않은 그림이 남음";
     }
 }

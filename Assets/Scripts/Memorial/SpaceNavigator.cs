@@ -8,6 +8,7 @@ public static class SpaceNavigator
 {
     public const string ArScene = "ARTest";
     public const string RoomScene = "MemorialSpace";
+    public const string PlaceScene = "PlaceSpace";
 
     static float startTime, sceneTime;
     static GlbRuntimeLoader waitingFor;

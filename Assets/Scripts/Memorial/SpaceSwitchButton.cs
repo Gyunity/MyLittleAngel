@@ -1,4 +1,4 @@
-// 28일차: 오른쪽 위의 공간 이동 버튼 ("우리 아이 방" / "AR로 보기"). AR에서는 TapToPlace, 방에서는 MemorialSpace가 붙인다.
+// 28일차: 오른쪽 위의 공간 이동 버튼 ("우리 아이 방" / "AR로 보기" / "추억의 장소"). AR에서는 TapToPlace, 방에서는 MemorialSpace, 장소에서는 PlaceSpace가 붙인다.
 // 왼쪽 위는 개발용 Model/Adjust 패널 자리. 생성 화면(sortingOrder 100)이 열리면 그 아래에 가려진다.
 using MyLittleAngel.Creation.UI;
 using UnityEngine;
@@ -26,7 +26,8 @@ public class SpaceSwitchButton : MonoBehaviour, IScreenBlocker
     }
 
     /// <param name="loadingHint">강아지를 불러오느라 화면에 없는 동안 가운데 아래에 보일 안내 (잠깐이면 안 보임). 없으면 null</param>
-    public void Bind(GlbRuntimeLoader loader, string label, string scene, string loadingHint = null)
+    /// <param name="row">위에서 몇 번째 줄 (버튼이 둘 이상일 때)</param>
+    public void Bind(GlbRuntimeLoader loader, string label, string scene, string loadingHint = null, int row = 0)
     {
         dog = loader;
         DogCreationUI.EnsureEventSystem();
@@ -44,7 +45,7 @@ public class SpaceSwitchButton : MonoBehaviour, IScreenBlocker
 
         buttonRect = NewUI("Button", safeRoot);
         buttonRect.anchorMin = buttonRect.anchorMax = buttonRect.pivot = Vector2.one;
-        buttonRect.anchoredPosition = new Vector2(-24f, -24f);
+        buttonRect.anchoredPosition = new Vector2(-24f, -24f - row * 122f);
         buttonRect.sizeDelta = new Vector2(300f, 106f);
         var image = buttonRect.gameObject.AddComponent<Image>();
         image.color = ButtonColor;

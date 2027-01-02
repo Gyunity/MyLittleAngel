@@ -25,6 +25,7 @@ public class MemorialSpace : MonoBehaviour
         wander = gameObject.AddComponent<DogWander>();
         toAr = gameObject.AddComponent<SpaceSwitchButton>();
         toAr.Bind(dog, CreationStrings.SpaceToAr, SpaceNavigator.ArScene, CreationStrings.RoomLoading);
+        gameObject.AddComponent<SpaceSwitchButton>().Bind(dog, CreationStrings.SpaceToPlace, SpaceNavigator.PlaceScene, row: 1);
         frameEditor = gameObject.AddComponent<PhotoFrameEditor>();
         room.Build(RoomTheme.Get(RoomTheme.DefaultId), cam);
         dogRoot.position = HiddenPosition;

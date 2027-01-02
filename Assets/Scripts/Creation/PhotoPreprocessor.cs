@@ -32,17 +32,17 @@ namespace MyLittleAngel.Creation
             return ext is ".jpg" or ".jpeg" or ".png";
         }
 
-        public static Result FromFile(string path)
+        public static Result FromFile(string path, int maxSide = MaxSide)
         {
             if (!IsSupported(path))
                 throw new ArgumentException($"지원하지 않는 형식: {Path.GetFileName(path)} (jpg, jpeg, png만 받음)");
             var bytes = File.ReadAllBytes(path);
-            var r = FromBytes(bytes);
+            var r = FromBytes(bytes, maxSide);
             r.FileName = Path.GetFileName(path);
             return r;
         }
 
-        public static Result FromBytes(byte[] bytes)
+        public static Result FromBytes(byte[] bytes, int maxSide = MaxSide)
         {
             var src = new Texture2D(2, 2, TextureFormat.RGBA32, false);
             Texture2D dst = null;
@@ -52,7 +52,7 @@ namespace MyLittleAngel.Creation
                 if (!src.LoadImage(bytes, false))
                     throw new ArgumentException("이미지를 읽지 못함");
                 int w = src.width, h = src.height;
-                float scale = Mathf.Min(1f, (float)MaxSide / Mathf.Max(w, h));
+                float scale = Mathf.Min(1f, (float)maxSide / Mathf.Max(w, h));
                 int tw = Mathf.Max(1, Mathf.RoundToInt(w * scale));
                 int th = Mathf.Max(1, Mathf.RoundToInt(h * scale));
 

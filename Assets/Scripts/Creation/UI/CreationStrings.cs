@@ -82,6 +82,13 @@ namespace MyLittleAngel.Creation.UI
         public const string RoomDefaultName = "우리 강아지";
         public const string RoomPhotoEmpty = "사진이 여기에 걸려요";
 
+        // 추억의 장소 (PlaceSpace)
+        public const string SpaceToPlace = "추억의 장소";
+        public const string PlaceTitle = "추억의 장소";
+        public const string PlaceGuide = "함께했던 곳의 사진을 골라 주세요.\n바닥이 멀리까지 보이는 사진이 좋아요.";
+        public const string PlaceChange = "다른 사진 고르기";
+        public const string PlaceUnavailable = "이 기기에서는 사진을 고를 수 없어요";
+
         // 액자 사진 (PhotoFrameEditor)
         public const string FrameTitle = "액자 사진";
         public const string FrameGuide = "모서리를 끌어 자르고, 안쪽을 끌어 자리를 옮겨요";
