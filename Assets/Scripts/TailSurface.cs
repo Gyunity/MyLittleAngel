@@ -40,6 +40,13 @@ public sealed class TailSurface
     public bool IsTip(int skin, int index) => isTip[starts[skin] + index];
     public bool IsBody(int skin, int index) => isBody[starts[skin] + index];
 
+    /// <summary>이 모델에 있는 정점을 가리키는지 (저장된 결과를 쓰기 전에)</summary>
+    public bool Has(DogTailClearance.Hit h)
+    {
+        bool In((int skin, int index) v) => v.skin >= 0 && v.skin < Skins.Length && v.index >= 0 && v.index < Skins[v.skin].Vertices.Length;
+        return In(h.Tail) && In(h.Body);
+    }
+
     /// <summary>뼈가 rest와 같은 자세일 때 부른다. 정점 수가 rest와 다르면 null</summary>
     public static TailSurface Build(Renderer[] renderers, DogBoneMap map, Matrix4x4 toFrame, Rest rest)
     {

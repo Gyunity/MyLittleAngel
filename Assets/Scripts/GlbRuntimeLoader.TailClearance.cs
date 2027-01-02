@@ -72,17 +72,21 @@ public partial class GlbRuntimeLoader
         AddTailPoses(poses, walk, idle, toFrame);
         tailLimiter = new TailLimiter(surface, poses, Adjuster.Tail,
             (index, time, wagAngle) => Quaternion.Inverse(parentRot[index]) * TailWag(index, time, wagAngle, tailCount) * parentRot[index] * baseRot[index],
-            idleTailWagTotalAngle, tailWagMinScale, tailClearanceSafeRatio, new TailLimitCache(LoadedPath, TailLimitBasis()));
+            idleTailWagTotalAngle, tailWagMinScale, tailClearanceSafeRatio, new TailLimitCache(LoadedPath, TailLimitBasis()),
+            new TailResultCache(LoadedPath, $"{TailLimitBasis()}; ignoreMap {debugIgnoreBoneMap}"));
         Debug.Log($"[GlbLoader] 꼬리-몸 거리를 잴 자세를 모음: 자세 {tailLimiter.PoseCount}개, 꼬리 정점 {surface.TipCount}개 x 몸 정점 {surface.BodyCount}개, {sw.ElapsedMilliseconds}ms");
     }
 
-    // 불러올 때: 걸 값의 한계를 뒤에서 구한다. 실패해도 예외 없이 끝나고, 다음 LimitTail이 결과(실패했으면 조절 전 모양)를 준다
-    private Task SolveTail(DogBodyAdjust values)
+    // 불러올 때: 걸 값의 한계를 저장된 결과에서 찾고, 없으면 뒤에서 구한다. 실패해도 예외 없이 끝나고, 다음 LimitTail이 결과(실패했으면 조절 전 모양)를 준다
+    private async Task SolveTail(DogBodyAdjust values)
     {
-        if (tailLimiter == null) return Task.CompletedTask;
+        var limiter = tailLimiter;
+        if (limiter == null) return;
         var v = Adjuster.Clamp(values);
-        tailLimiter.StartSolve(v.Tail, v.LegRatio);
-        return tailLimiter.Solving;
+        var saved = await limiter.FindSaved(v.Tail, v.LegRatio);
+        if (limiter != tailLimiter || limiter.Restore(saved)) return;   // 기다리는 동안 버려졌거나, 저장된 결과를 씀
+        limiter.StartSolve(v.Tail, v.LegRatio);
+        await limiter.Solving;
     }
 
     // 서 있기·걷기·idle과 둘 사이가 섞이는 자세. 끝나면 걷기 첫 프레임

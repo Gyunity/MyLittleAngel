@@ -52,7 +52,7 @@ public static class DogBodyAdjusterCheck
             ("머리 + 꼬리: 쌓이지 않고, Restore와 Reset 뒤 둘 다 원래 자세", HeadAndTailRestore),
             ("머리만 바꾸면 꼬리 한계에 넘기는 값과 결과가 그대로", HeadKeepsTailLimit),
             ("머리 저장: 숫자가 아니면 1, 다른 값과 job은 그대로 읽음", HeadStorage),
-        }.Concat(DogLegPartCheck.Checks).Concat(DogGroundFitCheck.Checks).Concat(DogShoulderFitCheck.Checks).Concat(DogSizeSessionCheck.Checks).Concat(TailLimiterCheck.Checks).Concat(LegTailCheck.Checks).Concat(TailDragCheck.Checks);
+        }.Concat(DogLegPartCheck.Checks).Concat(DogGroundFitCheck.Checks).Concat(DogShoulderFitCheck.Checks).Concat(DogSizeSessionCheck.Checks).Concat(TailLimiterCheck.Checks).Concat(LegTailCheck.Checks).Concat(TailDragCheck.Checks).Concat(TailResultCheck.Checks);
         var sb = new StringBuilder("[DogBodyAdjusterCheck]\n");
         bool all = true;
         foreach (var (name, body) in checks)

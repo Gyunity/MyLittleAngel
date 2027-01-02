@@ -57,21 +57,21 @@ public static class TailLimiterCheck
         }
 
         public TailLimiter Limiter(TailSurface surface, DogPoseSet poses, float safeRatio = 0.06f, TailLimitCache cache = null,
-            bool ready = true, Func<bool> fail = null)
+            bool ready = true, Func<bool> fail = null, TailResultCache results = null)
         {
             var rest = Array.ConvertAll(Map.Tail, t => t.localRotation);
             var limiter = new TailLimiter(surface, poses, Skin.Adjuster.Tail, (index, time, angle) =>
                 fail != null && fail() ? throw new InvalidOperationException("시험") : rest[index] * Quaternion.Euler(0f, angle * Mathf.Sin(time * 5f), 0f),
-                60f, MinWag, safeRatio, cache);
+                60f, MinWag, safeRatio, cache, results);
             if (ready) limiter.Limit(TailAdjust.None, 1f);
             return limiter;
         }
 
         /// <summary>만들기만 하고 아직 아무것도 계산하지 않은 것 (불러온 직후)</summary>
-        public TailLimiter Unsolved(Func<bool> fail = null)
+        public TailLimiter Unsolved(Func<bool> fail = null, TailResultCache results = null)
         {
             var surface = Surface();
-            return Limiter(surface, Poses(surface), ready: false, fail: fail);
+            return Limiter(surface, Poses(surface), ready: false, fail: fail, results: results);
         }
 
         public TailLimiter Limiter(TailLimitCache cache = null)

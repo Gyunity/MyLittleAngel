@@ -11,7 +11,7 @@ using UnityEngine.Scripting;
 public sealed class TailLimitCache
 {
     /// <summary>꼬리 한계를 구하는 방법(코드)을 바꾸면 1 올린다. 저장된 값을 모두 다시 구하게 된다</summary>
-    private const int Rules = 1;
+    public const int Rules = 1;
 
     [Preserve]
     private class Saved

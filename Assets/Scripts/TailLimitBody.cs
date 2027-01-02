@@ -2,6 +2,7 @@
 // 조절하지 않은 꼬리가 다리 때문에 더 가까워졌는지도 만들 때 한 번 본다. 다리는 줄이지 않고 알리기만 한다 (Docs/leg-head-plan.md 결정 3).
 // 다른 스레드에서 만들어도 된다.
 using System;
+using System.Globalization;
 using System.Threading;
 using UnityEngine;
 
@@ -16,6 +17,11 @@ public sealed class TailLimitBody : IDisposable
     public readonly bool LegTooClose;
     private readonly DogTailClearance.Hit closer;   // 가장 많이 가까워진 자리와 다리 1.0일 때의 거리
     private readonly float before;
+
+    /// <summary>꼬리 한계를 바꾸는 몸 모양을 적은 글. 원래와 다른 값만 정해진 순서로 적고, 모두 원래대로면 ""이다. 저장한 결과를 쓸지는 이 글이 똑같은지로만 정한다.
+    /// 몸을 바꾸는 새 값은 여기에 한 줄을 더한다 (";"로 잇고, 계산식을 고칠 수 있는 값은 "@식 번호"도. Docs/shape-plan.md)</summary>
+    public static string Key(float legRatio) =>
+        legRatio == 1f ? "" : "legRatio=" + legRatio.ToString("R", CultureInfo.InvariantCulture);   // R: 1.2처럼 짧게, 같은 값이면 늘 같은 글
 
     /// <param name="zeroAngles">조절 0인 뼈 각도</param>
     /// <param name="wagAngle">조절 0을 볼 때의 흔들기 (기준 거리를 잴 때와 같은 폭)</param>

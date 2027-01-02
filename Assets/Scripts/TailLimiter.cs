@@ -3,6 +3,7 @@
 // 마지막 결과 다시 쓰기, 끄는 동안 확인한 모양만 보여 주기(TailDrag), 놓은 뒤 뒤에서 도는 계산, 다리를 바꾼 몸(TailLimitBody)으로 바꾸기를 맡는다. 화면과 로더를 모른다.
 // 결과와 작업이 모두 이 안에 있어, 버린 뒤 늦게 끝난 계산이 새 모델에 섞이지 않는다.
 // 만들 때는 계산하지 않는다. 첫 StartSolve나 Limit이 몸을 만든다 (불러올 때는 StartSolve로 뒤에서).
+// 저장된 결과로 열면(FindSaved → Restore) 몸 없이 그 모양을 보여 주고, 조절 패널을 열거나 꼬리를 끌 때 뒤에서 몸을 만든다. 그때까지는 저장된 모양에 머문다.
 // 계산이 실패하면 꼬리를 조절 전 모양과 가장 작은 흔들기로 보여 준다. 고른 값은 부르는 쪽(DogBodyAdjuster.Values)에 그대로 있고, 다음 StartSolve에서 다시 계산한다.
 using System;
 using System.Collections.Generic;
@@ -21,6 +22,7 @@ public sealed class TailLimiter : IDisposable
     private readonly float safeRatio, minWagScale, minWagAngle;
     private readonly float[] zeroAngles;
     private readonly DogTailClearance shape;      // 정점만 나눈 것. 자세는 first에서 붙인다
+    private readonly TailResultCache results;     // 마지막 결과 저장. 없으면 null
     private readonly CancellationTokenSource disposed = new();
     private Task<DogTailClearance> first;         // 다리 1.0에서 지켜야 할 거리를 정한 것. 몸이 생기면 버린다
     private TailLimitBody body;                   // 지금 몸. 처음 만들기 전에는 null. 다리를 끄는 동안과 만드는 동안에는 고른 다리와 다를 수 있다
@@ -35,7 +37,8 @@ public sealed class TailLimiter : IDisposable
     private float dragLeg;
     private (TailAdjust tail, float leg)? failed; // 계산에 실패한 값. 다시 놓을 때까지 다시 계산하지 않는다
 
-    private sealed class Outcome
+    /// <summary>고른 값 하나를 정확히 계산한 결과</summary>
+    public sealed class Outcome
     {
         public TailAdjust Tail;
         public float Leg;
@@ -54,12 +57,14 @@ public sealed class TailLimiter : IDisposable
     /// <summary>뼈를 읽으므로 화면 쪽에서 만든다. 거리는 재지 않는다</summary>
     /// <param name="wag">코드 idle의 꼬리 흔들기</param>
     /// <param name="wagAngle">꼬리 전체 흔들기 각도 (배율 1)</param>
-    /// <param name="cache">다리 1.0에서만 쓴다</param>
+    /// <param name="cache">몸 모양이 원래대로일 때만 쓴다</param>
+    /// <param name="results">마지막 결과를 저장하는 곳. 몸 모양과 관계없이 쓴다</param>
     public TailLimiter(TailSurface surface, DogPoseSet poses, TailPart tail, DogTailClearance.WagRotation wag,
-        float wagAngle, float minWagScale, float safeRatio, TailLimitCache cache)
+        float wagAngle, float minWagScale, float safeRatio, TailLimitCache cache, TailResultCache results = null)
     {
         this.surface = surface;
         this.poses = poses;
+        this.results = results;
         this.safeRatio = safeRatio;
         this.minWagScale = minWagScale;
         minWagAngle = wagAngle * minWagScale;
@@ -72,8 +77,25 @@ public sealed class TailLimiter : IDisposable
         {
             WagAngle = wagAngle, MinWagScale = minWagScale, SafeRatio = safeRatio, BodyLength = surface.BodyLength,
         };
-        createSolver = (c, leg) => new TailLimitSolver(c, angles, bones, maxCurl, settings, leg == 1f ? cache : null);
+        createSolver = (c, leg) => new TailLimitSolver(c, angles, bones, maxCurl, settings, TailLimitBody.Key(leg) == "" ? cache : null);
         shape = new DogTailClearance(poses.TailNodes, surface.Tail, surface.Skins, tail.Axes, surface.BodyLength * safeRatio * SearchMargin, wag, surface.IsTip, surface.IsBody);
+    }
+
+    /// <summary>이 값으로 계산해 저장한 결과를 뒤에서 찾는다. 없으면 null. 쓰려면 Restore</summary>
+    public Task<Outcome> FindSaved(TailAdjust wanted, float leg)
+    {
+        if (results is not { Exists: true }) return Task.FromResult<Outcome>(null);
+        return Task.Run(() => results.Find(wanted, TailLimitBody.Key(leg)) is { } s
+            ? new Outcome { Tail = wanted, Leg = leg, Result = s.result, LegTooClose = s.legTooClose } : null);
+    }
+
+    /// <summary>FindSaved로 찾은 결과를 방금 계산한 것처럼 쓴다. 쓸 수 없으면 false (StartSolve로 계산한다)</summary>
+    public bool Restore(Outcome saved)
+    {
+        if (saved == null || !surface.Has(saved.Result.Closest) || !surface.Has(saved.Result.Blocked)) return false;
+        if (saved.LegTooClose) Debug.LogWarning("[GlbLoader] TOO CLOSE (leg): 저장된 결과. 다리는 고른 대로 둡니다");
+        Show(last = saved);
+        return true;
     }
 
     /// <summary>안 닿는 값으로 줄이고 흔들기 폭도 정한다. 끝날 때까지 기다린다. 계산이 실패하면 조절 전 모양</summary>
@@ -120,6 +142,8 @@ public sealed class TailLimiter : IDisposable
         dragging = true;
         dragLeg = leg;
         bodyIsNew = false;
+        // 저장된 결과로 열고 바로 끌었으면 이제 몸을 만든다. 다 되면 저장된 모양에서 시작해 확인한 모양만 따라간다
+        if (body == null && failed == null && last != null && last.Leg == leg) StartBuild(leg);
         if (body == null || body.LegRatio != leg) return shown;
         body.Solver.Pause();   // 칸 채우기가 확인을 늦추지 않게
         body.Drag.Ask(wanted);
@@ -222,6 +246,7 @@ public sealed class TailLimiter : IDisposable
     {
         failed = null;
         Show(last = new Outcome { Tail = tail, Leg = leg, Result = result, LegTooClose = body.LegTooClose });
+        results?.Save(tail, TailLimitBody.Key(leg), result, body.LegTooClose);
     }
 
     private TailAdjust Fail(TailAdjust tail, float leg)
