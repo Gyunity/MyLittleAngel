@@ -3,6 +3,7 @@
 // 순서: 흔들기를 최소 폭(tailWagMinScale)으로 봤을 때 안 닿는 만큼 말고, 그 값에서 안 닿는 가장 큰 흔들기 폭을 쓴다.
 // 조절 전부터 꼬리가 몸에 붙은 모델은 원래 거리보다 가까워지지만 않게 한다.
 using System;
+using System.Threading.Tasks;
 using UnityEngine;
 
 public partial class GlbRuntimeLoader
@@ -33,7 +34,7 @@ public partial class GlbRuntimeLoader
         Debug.Log($"[GlbLoader] 꼬리 방향 {TailElevation:0}도 (0 = 뒤, 90 = 위) → 추천 들기 {rec.Lift:0}, 말림 {rec.Curl:0}");
     }
 
-    // 불러온 직후 서 있는 자세에서 한 번. 끝나면 서 있는 자세로 돌아온다
+    // 불러온 직후 서 있는 자세에서 한 번 자세를 모은다. 끝나면 서 있는 자세로 돌아온다. 거리는 SolveTail이 뒤에서 잰다
     private void BuildTailClearance()
     {
         ClearTailLimit();
@@ -72,8 +73,16 @@ public partial class GlbRuntimeLoader
         tailLimiter = new TailLimiter(surface, poses, Adjuster.Tail,
             (index, time, wagAngle) => Quaternion.Inverse(parentRot[index]) * TailWag(index, time, wagAngle, tailCount) * parentRot[index] * baseRot[index],
             idleTailWagTotalAngle, tailWagMinScale, tailClearanceSafeRatio, new TailLimitCache(LoadedPath, TailLimitBasis()));
-        Debug.Log($"[GlbLoader] 꼬리-몸 거리 준비: 자세 {tailLimiter.PoseCount}개, 꼬리 정점 {surface.TipCount}개 x 몸 정점 {surface.BodyCount}개, {sw.ElapsedMilliseconds}ms");
-        LogTailClearance("조절 전");
+        Debug.Log($"[GlbLoader] 꼬리-몸 거리를 잴 자세를 모음: 자세 {tailLimiter.PoseCount}개, 꼬리 정점 {surface.TipCount}개 x 몸 정점 {surface.BodyCount}개, {sw.ElapsedMilliseconds}ms");
+    }
+
+    // 불러올 때: 걸 값의 한계를 뒤에서 구한다. 실패해도 예외 없이 끝나고, 다음 LimitTail이 결과(실패했으면 조절 전 모양)를 준다
+    private Task SolveTail(DogBodyAdjust values)
+    {
+        if (tailLimiter == null) return Task.CompletedTask;
+        var v = Adjuster.Clamp(values);
+        tailLimiter.StartSolve(v.Tail, v.LegRatio);
+        return tailLimiter.Solving;
     }
 
     // 서 있기·걷기·idle과 둘 사이가 섞이는 자세. 끝나면 걷기 첫 프레임
@@ -176,7 +185,7 @@ public partial class GlbRuntimeLoader
 
     private void ApplyAdjust()
     {
-        Adjuster.SetValues(Adjuster.Values);   // 방금 구한 결과를 그대로 쓴다. 뒤에서 실패했으면 여기서 다시 계산한다
+        Adjuster.SetValues(Adjuster.Values);   // 방금 구한 결과를 그대로 쓴다. 뒤에서 실패했으면 꼬리는 조절 전 모양이고, 고른 값(Values)은 그대로다
         RequestAdjustRefresh();
     }
 

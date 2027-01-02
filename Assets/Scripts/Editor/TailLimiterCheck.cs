@@ -17,6 +17,10 @@ public static class TailLimiterCheck
         ("꼬리 자세: 담은 뒤에 뼈가 움직여도 결과가 같음", PosesAreCopies),
         ("꼬리 한계: 정점 수가 다르거나 꼬리·몸 정점이 없는 모델을 알아냄", CannotMeasure),
         ("꼬리 거리: 한계 계산과 따로 잰 값이 서로 맞음", DirectAgrees),
+        ("불러오기: 처음부터 뒤에서 계산해도 바로 계산한 값과 같음", FirstSolveInBackground),
+        ("불러오기: 기다리는 동안 강아지를 버리면 늦은 결과를 쓰지 않음", DisposedWhileLoading),
+        ("불러오기: 계산이 실패하면 조절 전 꼬리, 고른 값과 저장 파일은 그대로, 다시 놓으면 계산함", FailureKeepsChosen),
+        ("불러오기: 숨긴 것만 다시 보임", VeilRestores),
         ("꼬리 한계 저장: 쓰는 중에 읽어도 저장된 칸을 모두 읽음", ReadsWhileSaving),
     };
 
@@ -52,11 +56,22 @@ public static class TailLimiterCheck
             return poses;
         }
 
-        public TailLimiter Limiter(TailSurface surface, DogPoseSet poses, float safeRatio = 0.06f, TailLimitCache cache = null)
+        public TailLimiter Limiter(TailSurface surface, DogPoseSet poses, float safeRatio = 0.06f, TailLimitCache cache = null,
+            bool ready = true, Func<bool> fail = null)
         {
             var rest = Array.ConvertAll(Map.Tail, t => t.localRotation);
-            return new TailLimiter(surface, poses, Skin.Adjuster.Tail, (index, time, angle) => rest[index] * Quaternion.Euler(0f, angle * Mathf.Sin(time * 5f), 0f),
+            var limiter = new TailLimiter(surface, poses, Skin.Adjuster.Tail, (index, time, angle) =>
+                fail != null && fail() ? throw new InvalidOperationException("시험") : rest[index] * Quaternion.Euler(0f, angle * Mathf.Sin(time * 5f), 0f),
                 60f, MinWag, safeRatio, cache);
+            if (ready) limiter.Limit(TailAdjust.None, 1f);
+            return limiter;
+        }
+
+        /// <summary>만들기만 하고 아직 아무것도 계산하지 않은 것 (불러온 직후)</summary>
+        public TailLimiter Unsolved(Func<bool> fail = null)
+        {
+            var surface = Surface();
+            return Limiter(surface, Poses(surface), ready: false, fail: fail);
         }
 
         public TailLimiter Limiter(TailLimitCache cache = null)
@@ -168,6 +183,102 @@ public static class TailLimiterCheck
         using var limiter = rig.Limiter(surface, rig.Poses(surface, walk: 1, idle: 0), 0.2f);
         float direct = limiter.MeasureDirect(rig.Skin.Vertices().ToList(), 1f);
         return float.IsInfinity(limiter.Ratio) ? "시험이 잘못됨: 안전 거리보다 멂" : Near("거리 / 몸 길이", direct, limiter.Ratio, 1e-5f);
+    }
+
+    private static string FirstSolveInBackground()
+    {
+        using var rig = new TailRig();
+        using var direct = rig.Limiter();
+        foreach (float leg in new[] { 1f, 0.8f, 1.2f })
+            foreach (var v in new[] { TailAdjust.None, Other, Curled })
+            {
+                using var limiter = rig.Unsolved();
+                if (!limiter.Preview(v, leg, TailAdjust.None).SameAs(TailAdjust.None)) return "계산하기 전인데 모양이 바뀜";
+                if (!limiter.StartSolve(v, leg)) return "계산을 시작하지 않음";
+                if (!limiter.Solving.Wait(5000)) return "5초 안에 끝나지 않음";
+                if (!limiter.TryFinish()) return "끝났는데 결과를 넣지 않음";
+                var expected = direct.Limit(v, leg);
+                if (!limiter.Limit(v, leg).SameAs(expected) || limiter.WagScale != direct.WagScale || limiter.Ratio != direct.Ratio || limiter.LegTooClose != direct.LegTooClose)
+                    return $"다리 {leg}, 들기 {v.Lift} 말림 {v.Curl}: 바로 계산한 값과 다름";
+            }
+        return null;
+    }
+
+    private static string DisposedWhileLoading()
+    {
+        using var rig = new TailRig();
+        foreach (int wait in new[] { 0, 1, 5, 20 })
+        {
+            var limiter = rig.Unsolved();
+            limiter.StartSolve(Curled, 1.2f);
+            var solving = limiter.Solving;
+            Thread.Sleep(wait);
+            limiter.Dispose();
+            if (!solving.Wait(5000)) return "버렸는데 기다리는 쪽이 끝나지 않음";
+            if (limiter.IsSolving || limiter.TryFinish() || !float.IsNaN(limiter.Ratio)) return "버린 뒤에 결과가 들어감";
+        }
+        return null;
+    }
+
+    private static string FailureKeepsChosen()
+    {
+        string dir = Path.Combine("Temp", "TailLimiterCheck"), model = Path.Combine(dir, "fail.glb");
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(model, "model");
+        using var rig = new TailRig();
+        using var direct = rig.Limiter();
+        int fail = 1, calls = 0;
+        using var limiter = rig.Unsolved(() => { Interlocked.Increment(ref calls); return Volatile.Read(ref fail) == 1; });
+        var adjuster = rig.Skin.Adjuster;
+        adjuster.Limiter = v => limiter.Limit(v.Tail, v.LegRatio);
+        var chosen = new DogBodyAdjust { Tail = Curled, LegRatio = 1.2f, HeadSize = 1.1f };
+        string path = DogBodyAdjustStore.Save(model, chosen), before = File.ReadAllText(path);
+        bool log = Debug.unityLogger.logEnabled;
+        Debug.unityLogger.logEnabled = false;   // 일부러 내는 오류
+        try
+        {
+            // 불러올 때와 같은 순서
+            limiter.StartSolve(Curled, 1.2f);
+            if (Finish(limiter) is { } error) return error;
+            int after = calls;
+            adjuster.SetValues(DogBodyAdjustStore.Load(model));
+            adjuster.MarkSaved();
+            if (!adjuster.Effective.Tail.SameAs(TailAdjust.None) || limiter.WagScale != MinWag || !float.IsNaN(limiter.Ratio)) return "실패했는데 조절 전 꼬리가 아님";
+            if (adjuster.Effective.LegRatio != 1.2f || adjuster.Effective.HeadSize != 1.1f) return "꼬리 말고 다른 부위까지 되돌림";
+            if (calls != after) return "화면 쪽에서 다시 계산함";
+            limiter.Warm(Curled, 1.2f);
+            if (calls != after) return "실패한 계산을 되풀이함";
+            if (!adjuster.Values.SameAs(chosen) || adjuster.HasUnsavedChanges) return "고른 값이 바뀜";
+            if (File.ReadAllText(path) != before) return "저장 파일이 바뀜";
+            DogBodyAdjustStore.Save(model, adjuster.Values);   // 이 상태에서 저장을 눌러도
+            if (File.ReadAllText(path) != before) return "저장을 누르자 고른 값 대신 보이는 값이 저장됨";
+            Volatile.Write(ref fail, 0);
+            if (!limiter.StartSolve(Curled, 1.2f)) return "다시 놓았는데 계산하지 않음";
+            if (Finish(limiter) is { } late) return late;
+            adjuster.SetValues(adjuster.Values);
+            return adjuster.Effective.Tail.SameAs(direct.Limit(Curled, 1.2f)) && limiter.WagScale == direct.WagScale ? null : "다시 계산한 값이 다름";
+        }
+        finally { Debug.unityLogger.logEnabled = log; }
+    }
+
+    private static string VeilRestores()
+    {
+        var root = new GameObject("veil");
+        try
+        {
+            var a = new GameObject("a").AddComponent<MeshRenderer>();
+            var b = new GameObject("b").AddComponent<LineRenderer>();
+            a.transform.SetParent(root.transform);
+            b.transform.SetParent(a.transform);
+            a.forceRenderingOff = true;
+            var veil = new ModelVeil();
+            veil.Hide(root.transform);
+            veil.Hide(root.transform);
+            if (!b.forceRenderingOff) return "숨기지 않음";
+            veil.Show();
+            return b.forceRenderingOff ? "다시 보이지 않음" : !a.forceRenderingOff ? "원래 숨긴 것까지 보임" : null;
+        }
+        finally { UnityEngine.Object.DestroyImmediate(root); }
     }
 
     private static string ReadsWhileSaving()

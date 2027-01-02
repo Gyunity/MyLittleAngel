@@ -96,15 +96,15 @@ public class DogBodyAdjuster : MonoBehaviour
     public void PreviewValues(DogBodyAdjust value) => Set(value, PreviewLimiter ?? Limiter);
 
     /// <summary>고른 값에 부위별 제한만 건 값</summary>
-    public DogBodyAdjust ClampedValues
+    public DogBodyAdjust ClampedValues => Clamp(Values);
+
+    /// <summary>value에 부위별 제한만 건 값. 지금 값은 바꾸지 않는다</summary>
+    public DogBodyAdjust Clamp(DogBodyAdjust value)
     {
-        get
-        {
-            // 새로 만들지 않고 전체를 복사한 뒤 부위마다 자기 값만 바꾼다 (다른 부위의 값이 사라지지 않게)
-            var v = Values.Clone();
-            foreach (var p in Parts) p.Clamp(v);
-            return v;
-        }
+        // 새로 만들지 않고 전체를 복사한 뒤 부위마다 자기 값만 바꾼다 (다른 부위의 값이 사라지지 않게)
+        var v = value.Clone();
+        foreach (var p in Parts) p.Clamp(v);
+        return v;
     }
 
     private void Set(DogBodyAdjust value, Func<DogBodyAdjust, TailAdjust> tailLimiter)

@@ -56,7 +56,8 @@ public class TapToPlace : MonoBehaviour
         ui = gameObject.AddComponent<FloorPlacementUI>();
         ui.Bind(this);
         toRoom = gameObject.AddComponent<SpaceSwitchButton>();
-        toRoom.Bind(dog, MyLittleAngel.Creation.UI.CreationStrings.SpaceToRoom, SpaceNavigator.RoomScene);
+        toRoom.Bind(dog, MyLittleAngel.Creation.UI.CreationStrings.SpaceToRoom, SpaceNavigator.RoomScene,
+            MyLittleAngel.Creation.UI.CreationStrings.RoomLoading);
         walker = new DogWalker(dogRoot, dog, yawOffset);
         dog.Loaded += OnDogLoaded;
         dog.LoadStarted += OnDogLoadStarted;

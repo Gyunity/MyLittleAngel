@@ -9,10 +9,12 @@ public class SpaceSwitchButton : MonoBehaviour, IScreenBlocker
     static readonly Color ButtonColor = new(0.97f, 0.96f, 0.94f, 0.92f);
     static readonly Color Ink = new(0.16f, 0.15f, 0.14f, 1f);
     static readonly Color HintColor = new(0f, 0f, 0f, 0.55f);
+    const float HintDelay = 0.3f;   // 금방 끝나면 안내가 번쩍이고 사라지므로 이만큼 지나도 안 끝났을 때만
 
     GlbRuntimeLoader dog;
     RectTransform safeRoot, buttonRect, hint;
     Button button;
+    float waited;   // 강아지 없이 불러오는 중인 시간
     Rect appliedSafe;
     ScreenBlockers blockers;
 
@@ -23,7 +25,7 @@ public class SpaceSwitchButton : MonoBehaviour, IScreenBlocker
         if (blockers != null) blockers.Unregister(this);
     }
 
-    /// <param name="loadingHint">강아지를 불러오는 동안 화면 가운데 아래에 보일 안내. 없으면 null</param>
+    /// <param name="loadingHint">강아지를 불러오느라 화면에 없는 동안 가운데 아래에 보일 안내 (잠깐이면 안 보임). 없으면 null</param>
     public void Bind(GlbRuntimeLoader loader, string label, string scene, string loadingHint = null)
     {
         dog = loader;
@@ -73,7 +75,9 @@ public class SpaceSwitchButton : MonoBehaviour, IScreenBlocker
     void Refresh()
     {
         button.interactable = dog.IsLoaded && SpaceNavigator.CanGo(dog);
-        if (hint != null) hint.gameObject.SetActive(!dog.IsLoaded);
+        // 모델을 읽느라 멈춘 프레임 하나로 바로 켜지지 않게 한 프레임은 0.1초까지만 센다
+        waited = dog.IsLoading && !dog.IsLoaded ? waited + Mathf.Min(Time.unscaledDeltaTime, 0.1f) : 0f;
+        if (hint != null) hint.gameObject.SetActive(waited >= HintDelay);
 
         var safe = Screen.safeArea;
         if (safe == appliedSafe || Screen.width <= 0 || Screen.height <= 0) return;

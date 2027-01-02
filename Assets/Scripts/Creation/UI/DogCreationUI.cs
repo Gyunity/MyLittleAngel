@@ -452,6 +452,9 @@ namespace MyLittleAngel.Creation.UI
             drawn = null;
             try
             {
+                // 앞 강아지를 아직 불러오는 중이면 끝난 뒤에 바꾼다
+                while (loader != null && loader.IsLoading) await System.Threading.Tasks.Task.Yield();
+                if (this == null || loader == null) return;
                 if (job.ShoulderHeightCm is { } cm) loader.SetShoulderHeightCm(cm);
                 bool ok = await loader.LoadAsync(job.ModelFile);
                 Debug.Log($"[DogCreationUI] {(ok ? "불러옴" : "불러오기 실패")}: {job.ModelFile} (어깨 {job.ShoulderHeightCm?.ToString() ?? "-"}cm)");

@@ -148,6 +148,7 @@ public partial class GlbRuntimeLoader : MonoBehaviour
     public event System.Action LoadStarted;
 
     private bool loading;
+    private readonly ModelVeil veil = new();      // 꼬리 한계를 기다리는 동안 새 모델을 숨김
     private GltfImport currentImport;
     private Transform modelRoot;                  // 모델은 이 자식 아래에 만들고 다시 불러올 때 통째로 지움
     private readonly HashSet<Material> clonedMaterials = new();  // ApplyNormalStrength가 r.materials로 만든 복제 재질
@@ -201,7 +202,7 @@ public partial class GlbRuntimeLoader : MonoBehaviour
 
     /// <summary>
     /// GLB를 불러와 지금 모델을 바꾼다. 읽기에 실패하면 이전 모델을 그대로 둔다.
-    /// 성공하면 LoadStarted → (이전 모델 제거, 새 모델 측정·크기 맞추기) → Loaded 순으로 호출
+    /// 성공하면 LoadStarted → (이전 모델 제거, 새 모델 측정·크기 맞추기, 꼬리 한계를 뒤에서 계산하는 동안 숨김) → Loaded 순으로 호출
     /// </summary>
     public async Task<bool> LoadAsync(string path)
     {
@@ -246,13 +247,14 @@ public partial class GlbRuntimeLoader : MonoBehaviour
             currentImport = gltf;
             gltf = null;   // 이제 currentImport가 관리
             LoadedPath = path;
-            FinishLoad();
+            if (!await FinishLoad()) return false;
             Debug.Log($"[GlbLoader] 불러오기 완료: {path}");
             return true;
         }
         finally
         {
             gltf?.Dispose();   // 실패했거나 중간에 파괴된 경우의 새 import
+            veil.Show();       // 도중에 예외가 나도 숨긴 채로 두지 않는다
             loading = false;
         }
     }
@@ -300,7 +302,8 @@ public partial class GlbRuntimeLoader : MonoBehaviour
         if (shoulderMarker != null) shoulderMarker.enabled = false;
     }
 
-    private void FinishLoad()
+    // 기다리는 동안 파괴되면 false
+    private async Task<bool> FinishLoad()
     {
         BoneMap = DogBoneMap.Build(modelRoot);
         Debug.Log(BoneMap.Describe());
@@ -327,14 +330,21 @@ public partial class GlbRuntimeLoader : MonoBehaviour
         hasBase = MeasureBase();
         MeasureTailElevation();
         BuildTailClearance();
-        // 꼬리-몸 거리로 정한 배율이 idle을 만들 때(배율 1)와 다르면 다시 만든다
-        RebuildProceduralIdleIfChanged();
-        ApplySize();
-        if (logMeasurement) MeasureStandingPose("적용 후 서 있는 자세 (걷기 첫 프레임)");
-        // 어깨 높이와 크기는 조절하지 않은 자세로 정한 뒤, 저장된 부위 조절을 건다
         // 저장하지 못하고 넘어온 값이 있으면 그것만 건다 (꼬리 한계를 두 번 계산하지 않게)
         var stored = DogBodyAdjustStore.Load(LoadedPath);
-        Adjuster.SetValues(SelectedDog.TakeUnsaved(LoadedPath) ?? stored);
+        var values = SelectedDog.TakeUnsaved(LoadedPath) ?? stored;
+        var tailSolved = SolveTail(values);
+        ApplySize();
+        if (logMeasurement) MeasureStandingPose("적용 후 서 있는 자세 (걷기 첫 프레임)");
+
+        // 한계를 구하기 전의 꼬리는 몸에 닿을 수 있으므로 보여 주지 않는다
+        veil.Hide(transform);
+        await tailSolved;
+        if (this == null) return false;
+
+        // 어깨 높이와 크기는 조절하지 않은 자세로 정했고, 이제 저장된 부위 조절을 건다
+        tailLimiter?.TryFinish();
+        Adjuster.SetValues(values);
         Adjuster.MarkSaved(stored);
         Adjuster.FitNow();   // 조절하는 중에 모델을 바꿔도 새 강아지는 맞는 크기로 나온다
         if (Adjuster.IsAdjusted)
@@ -342,8 +352,14 @@ public partial class GlbRuntimeLoader : MonoBehaviour
             Debug.Log($"[GlbLoader] 저장된 부위 조절 적용: {Adjuster.Describe()}");
             RefreshAdjustedPose();
         }
+        else LogTailClearance("조절 전");
+        // 꼬리-몸 거리로 정한 배율이 idle을 만들 때(배율 1)와 다르면 다시 만든다
+        RebuildProceduralIdleIfChanged();
+        if (anim != null && idleClip != null) anim[idleClip].time = 0f;   // 숨긴 동안 흐른 만큼 되돌려 늘 처음 자세로 나온다
+        veil.Show();
         isLoaded = true;
         Loaded?.Invoke();
+        return true;
     }
 
     /// <summary>SetValues로 부위 조절값을 바꾼 뒤 부른다 (슬라이더는 PreviewAdjust와 CommitAdjust). 그림자 범위를 다시 계산한다.
@@ -369,7 +385,11 @@ public partial class GlbRuntimeLoader : MonoBehaviour
             if (!TrySampleCore(out var s)) return;
             if (hasBase) baseLocalBounds = ToLocalBounds(s.vertexBounds);
         });
-        if (!ok) return;
+        if (!ok)
+        {
+            adjustRefreshPending = true;   // 불러오는 동안 꺼졌으면 켜진 뒤에
+            return;
+        }
         LogTailClearance(Adjuster.Describe());
         RebuildProceduralIdleIfChanged();
         if (!hasBase) return;

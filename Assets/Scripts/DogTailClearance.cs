@@ -67,14 +67,17 @@ public class DogTailClearance
 
     /// <summary>지켜야 할 거리 (기준 좌표 단위)</summary>
     public float SafeDistance { get; }
+    /// <summary>잰 자세 묶음. 정점만 나눈 것(공개 생성자)이면 null</summary>
+    public DogPoseSet PoseSet { get; }
     public int PoseCount => poses.Count;
     public int TipCount => tips.Count;
     public int BodyCount => body.Count + mixed.Count;
 
-    /// <param name="poseSet">잴 자세 (부위 조절 전). 스킨 순서는 skins와 같다</param>
+    /// <summary>정점과 뼈를 나누기만 한다. 뼈를 읽으므로 화면 쪽에서 만든다. 재려면 WithPoses로 자세를 준다</summary>
+    /// <param name="nodes">꼬리 첫 뼈와 자손 전체 (DogPoseSet.TailNodes)</param>
     /// <param name="isTip">잴 꼬리 정점 (skin, 정점 번호)</param>
     /// <param name="isBody">잴 몸 정점</param>
-    public DogTailClearance(DogPoseSet poseSet, Transform[] tail, Skin[] skins, Vector3[] axes, float safeDistance, WagRotation wag,
+    public DogTailClearance(Transform[] nodes, Transform[] tail, Skin[] skins, Vector3[] axes, float safeDistance, WagRotation wag,
         Func<int, int, bool> isTip, Func<int, int, bool> isBody)
     {
         this.skins = skins;
@@ -84,7 +87,6 @@ public class DogTailClearance
         tips = new();
         body = new();
         mixed = new();
-        var nodes = poseSet.TailNodes;
         nodeParent = Array.ConvertAll(nodes, t => t == nodes[0] ? -1 : Array.IndexOf(nodes, t.parent));
         nodeTailIndex = Array.ConvertAll(nodes, t => Array.IndexOf(tail, t));
         boneNode = Array.ConvertAll(skins, s => Array.ConvertAll(s.Bones, b => Array.IndexOf(nodes, b)));
@@ -94,8 +96,6 @@ public class DogTailClearance
                 if (isTip(s, i)) tips.Add((s, i));
                 else if (isBody(s, i)) (UsesTail(s, skins[s].Weights[i]) ? mixed : body).Add((s, i));
             }
-        scratch = new ThreadLocal<Scratch>(CreateScratch);
-        poses = CreatePoses(poseSet, new ParallelOptions());
     }
 
     private DogTailClearance(DogTailClearance source, DogPoseSet poseSet, int threads, CancellationToken cancel)
@@ -103,12 +103,14 @@ public class DogTailClearance
         (skins, axes, wag, SafeDistance, floors) = (source.skins, source.axes, source.wag, source.SafeDistance, source.floors);
         (nodeParent, nodeTailIndex, boneNode) = (source.nodeParent, source.nodeTailIndex, source.boneNode);
         (tips, body, mixed) = (source.tips, source.body, source.mixed);
+        PoseSet = poseSet;
         scratch = new ThreadLocal<Scratch>(CreateScratch);
         poses = CreatePoses(poseSet, new ParallelOptions { MaxDegreeOfParallelism = threads, CancellationToken = cancel });
+        if (floors == null) return;   // 첫 자세들. SetFloors로 정한다
         for (int i = 0; i < poses.Count; i++) poses[i].Floor = floors[i];
     }
 
-    /// <summary>몸 모양만 바뀐 같은 자세들로 다시 만든다 (DogPoseSet.WithLeg). 지켜야 할 거리는 SetFloors로 정한 것을 그대로 쓴다. 다른 스레드에서 불러도 된다</summary>
+    /// <summary>이 자세들을 재는 것을 만든다 (부위 조절 전 자세, 스킨 순서는 skins와 같다). 몸 모양만 바뀐 같은 자세들(DogPoseSet.WithLeg)이면 지켜야 할 거리는 SetFloors로 정한 것을 그대로 쓴다. 다른 스레드에서 불러도 된다</summary>
     public DogTailClearance WithPoses(DogPoseSet poseSet, int threads, CancellationToken cancel) => new(this, poseSet, threads, cancel);
 
     private Scratch CreateScratch()
@@ -177,10 +179,10 @@ public class DogTailClearance
         return p;
     }
 
-    /// <summary>조절 전부터 안전 거리보다 가까운 자세는 그 거리를 기준으로 삼는다 (조절 때문에 더 가까워지는 것만 막음). 만든 직후 한 번 부른다</summary>
-    public void SetFloors(float[] zeroAngles, float minWagAngle)
+    /// <summary>조절 전부터 안전 거리보다 가까운 자세는 그 거리를 기준으로 삼는다 (조절 때문에 더 가까워지는 것만 막음). 첫 자세들로 만든 직후 한 번 부른다</summary>
+    public void SetFloors(float[] zeroAngles, float minWagAngle, int threads, CancellationToken cancel)
     {
-        Parallel.ForEach(poses, p => p.Floor = Mathf.Min(SafeDistance, Measure(p, zeroAngles, 1f, minWagAngle).Distance * 0.999f));
+        Parallel.ForEach(poses, new ParallelOptions { MaxDegreeOfParallelism = threads, CancellationToken = cancel }, p => p.Floor = Mathf.Min(SafeDistance, Measure(p, zeroAngles, 1f, minWagAngle).Distance * 0.999f));
         floors = poses.ConvertAll(p => p.Floor).ToArray();
     }
 
